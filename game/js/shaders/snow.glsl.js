@@ -1,0 +1,543 @@
+// GLSL chunks for the terrain look, injected into MeshStandardMaterial via
+// onBeforeCompile (see look.js). Everything is procedural: no texture files.
+//
+// World frame: x = east, y = up, z = south (metres).
+
+// ---------------------------------------------------------------------------
+// Noise. Integer hash (pcg) so it stays clean at large world coordinates.
+// noised(): 2D gradient noise returning (value, d/dx, d/dy) analytically, so detail
+// normals cost one evaluation per octave instead of three.
+export const noiseGLSL = /* glsl */`
+uint pcgHash(uint v) {
+  uint state = v * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+uint hashCell(vec2 cell) {
+  ivec2 q = ivec2(floor(cell)) + ivec2(4194304);
+  return pcgHash(uint(q.x) ^ pcgHash(uint(q.y)));
+}
+float hash12(vec2 cell) { return float(hashCell(cell)) * (1.0 / 4294967295.0); }
+vec2 hash22(vec2 cell) {
+  uint h = hashCell(cell);
+  uint h2 = pcgHash(h);
+  return vec2(float(h), float(h2)) * (2.0 / 4294967295.0) - 1.0;
+}
+vec3 hash32(vec2 cell) {
+  uint h = hashCell(cell), h2 = pcgHash(h), h3 = pcgHash(h2);
+  return vec3(float(h), float(h2), float(h3)) * (1.0 / 4294967295.0);
+}
+vec3 noised(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  vec2 ga = hash22(i), gb = hash22(i + vec2(1.0, 0.0));
+  vec2 gc = hash22(i + vec2(0.0, 1.0)), gd = hash22(i + vec2(1.0, 1.0));
+  float va = dot(ga, f), vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0)), vd = dot(gd, f - vec2(1.0, 1.0));
+  float k = va - vb - vc + vd;
+  float v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;
+  vec2 d = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+         + du * (u.yx * k + vec2(vb, vc) - va);
+  return vec3(v, d);
+}
+float vnoise(vec2 p) { return noised(p).x; }
+uniform sampler2D tNoise;       // tileable gradient noise, 32 cells per tile: (value, d/dx, d/dy) (look.js)
+// Texture-backed gradient noise: same signal as noised() but one bilinear fetch instead of
+// four integer hashes. The tile repeats every 32 cells; octaves use different scales and
+// rotations, so the repeat never lines up.
+vec3 tnoised(vec2 p) { return textureLod(tNoise, p * (1.0 / 32.0), 0.0).xyz; }
+float tvnoise(vec2 p) { return textureLod(tNoise, p * (1.0 / 32.0), 0.0).x; }
+// Octave fade: keep a wavelength only while it spans > ~3 pixels (no shimmering).
+float octaveFade(float wavelength, float pix) { return smoothstep(3.0, 9.0, wavelength / max(pix, 1e-5)); }
+`;
+
+// ---------------------------------------------------------------------------
+// Aerial perspective: height-dependent Rayleigh + low haze layer (Mie), integrated
+// analytically along the view ray. Asymptotic in-scatter colour = the sky itself at the
+// horizon in that direction (sampled from the PMREM environment of the sky), so distant
+// ridges fade exactly into the sky behind them.
+export const atmosphereParsGLSL = /* glsl */`
+uniform vec3 uRayleighBeta;  // 1/m at sea level, per channel
+uniform float uRayleighH;    // scale height (m)
+uniform float uMieBeta;      // 1/m at uMieH0
+uniform float uMieH;         // haze scale height (m)
+uniform float uMieH0;        // reference altitude of the haze (valley floor, m)
+uniform float uAerialScale;  // overall tuning multiplier
+uniform sampler2D tHorizon;  // sky radiance just above the horizon vs azimuth (from look.js, same model as the sky)
+
+float atmOpticalDepth(float H, float h0, float hc, float hf, float d) {
+  float k = (hf - hc) / H;
+  float f = abs(k) < 1e-3 ? 1.0 - 0.5 * k : (1.0 - exp(-k)) / k;
+  return d * exp(-(hc - h0) / H) * f;
+}
+vec3 atmSkyAt(vec3 dir) {
+  float u = atan(dir.z, dir.x) * 0.15915494 + 0.5;
+  return textureLod(tHorizon, vec2(u, 0.5), 0.0).rgb;
+}
+vec3 aerialPerspective(vec3 color, vec3 wp) {
+  vec3 v = wp - cameraPosition;
+  float d = length(v);
+  if (d < 0.5) return color;
+  if (d >= 1.0) {
+    float tR = atmOpticalDepth(uRayleighH, 0.0, cameraPosition.y, wp.y, d);
+    float tM = atmOpticalDepth(uMieH, uMieH0, cameraPosition.y, wp.y, d);
+    vec3 T = exp(-(uRayleighBeta * tR + uMieBeta * tM) * uAerialScale);
+    color = color * T + atmSkyAt(v / d) * (1.0 - T);
+  }
+  vec3 rd = v / d;
+  if (uCloudLayer.w <= 0.0) return weatherFog(color, cameraPosition, rd, d, 0.0, 1.0);
+  float top, shade = 1.0;
+  if (cameraPosition.y > uCloudLayer.y + CLOUD_BILLOW && rd.y < -1e-3) {
+    // looking down onto the cloud: its billowed top where the ray meets it, lit by the sun where it
+    // faces it (the finest billows only within ~1.5 km)
+    vec2 e = cameraPosition.xz + rd.xz * (uCloudLayer.y - cameraPosition.y) / rd.y;
+    vec3 b = cloudTopShape(e, distance(e, cameraPosition.xz) < 1500.0);
+    top = uCloudLayer.y + b.x;
+    vec3 n = normalize(vec3(-b.y, 1.0, -b.z));
+    shade = clamp(0.6 + 0.4 * dot(n, uSunDirW) / max(uSunDirW.y, 0.25), 0.55, 1.2);
+  } else {
+    top = cloudTopHere();
+  }
+  return weatherFog(color, cameraPosition, rd, d, top, shade);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Weather fog (look.js setWeather): falling snow everywhere (uFogDensity) and a low cloud sitting on the
+// mountain (uCloudLayer: a dense core between base and top, a thin fringe above). Analytic: the length
+// of the view ray inside the layer. The cloud's light goes from its shaded base to its sunlit top, taken
+// where the ray enters it. Shared by every material (aerialPerspective) and the sky.
+export const weatherFogGLSL = /* glsl */`
+uniform float uFogDensity;     // 1/m, falling snow
+uniform vec3 uFogLight;        // its in-scatter radiance
+uniform vec4 uCloudLayer;      // base, top, fringe (m), density (1/m); density 0 = no layer
+uniform vec3 uCloudTopLight;   // radiance of the sunlit top of the cloud
+uniform vec3 uCloudBaseLight;  // radiance of its shaded base (and of the overcast below it)
+const float CLOUD_FRINGE = 0.12; // fringe density, share of the core's
+// length of the ray (from height y0, rising dy per metre) within heights a..b over its first d metres
+float slabLen(float y0, float dy, float d, float a, float b) {
+  if (abs(dy) < 1e-5) return (y0 > a && y0 < b) ? d : 0.0;
+  float t0 = (a - y0) / dy, t1 = (b - y0) / dy;
+  return clamp(max(t0, t1), 0.0, d) - clamp(min(t0, t1), 0.0, d);
+}
+vec3 weatherFog(vec3 color, vec3 ro, vec3 rd, float d, float top, float topShade) {
+  float tau = uFogDensity * d;
+  vec3 light = uFogLight;
+  if (uCloudLayer.w > 0.0) {
+    float base = uCloudLayer.x, fr = uCloudLayer.z;
+    float tc = uCloudLayer.w * (slabLen(ro.y, rd.y, d, base, top) + CLOUD_FRINGE * slabLen(ro.y, rd.y, d, top, top + fr));
+    vec3 cl = mix(uCloudBaseLight, uCloudTopLight * topShade, smoothstep(base, top + fr, clamp(ro.y, base, top + fr)));
+    light = (tau * light + tc * cl) / max(tau + tc, 1e-6);
+    tau += tc;
+  }
+  float T = exp(-tau);
+  // (deep in the cloud only its light: a stray non-finite colour, e.g. a tree picture's edge, times 0 is NaN)
+  return T < 1e-4 ? light : color * T + light * (1.0 - T);
+}
+`;
+
+// Varying top of the low cloud (needs noiseGLSL and vWorldPos); the sky uses the plain top.
+export const cloudTopGLSL = /* glsl */`
+// the billowed top: height above uCloudLayer.y (m) and its slope (d/dx, d/dz); fine: add the small billows
+const float CLOUD_BILLOW = 100.0; // the top stays within this of uCloudLayer.y
+vec3 cloudTopShape(vec2 xz, bool fine) {
+  vec3 a = tnoised(xz / 420.0 + 3.7), b = tnoised(xz / 110.0 + 9.1);
+  vec3 r = vec3(70.0 * a.x + 22.0 * b.x, 70.0 / 420.0 * a.yz + 22.0 / 110.0 * b.yz);
+  if (fine) { vec3 c = tnoised(xz / 38.0 + 1.3); r += vec3(6.0 * c.x, 6.0 / 38.0 * c.yz); }
+  return r;
+}
+// the top over a point (the two broad octaves: the fine one only shows seen from above), once per pixel
+float gCloudTop = 0.0;
+bool gCloudTopSet = false;
+float cloudTopHere() {
+  if (!gCloudTopSet) {
+    vec2 xz = vWorldPos.xz;
+    gCloudTop = uCloudLayer.y + 70.0 * tvnoise(xz / 420.0 + 3.7) + 22.0 * tvnoise(xz / 110.0 + 9.1);
+    gCloudTopSet = true;
+  }
+  return gCloudTop;
+}
+// sunlight left after crossing the cloud above a point (1 = clear)
+uniform vec3 uSunDirW;
+float weatherSun(vec3 wp) {
+  if (uCloudLayer.w <= 0.0) return 1.0;
+  float fr = uCloudLayer.z;
+  if (wp.y > uCloudLayer.y + CLOUD_BILLOW + fr) return 1.0;     // well above it
+  // well below it: deep in shade whatever the billows do
+  float top = wp.y < uCloudLayer.y - CLOUD_BILLOW - 200.0 ? uCloudLayer.y : cloudTopHere();
+  float core = max(top - max(wp.y, uCloudLayer.x), 0.0);
+  float fringe = clamp(top + fr - max(wp.y, top), 0.0, fr);
+  return exp(-uCloudLayer.w * (core + CLOUD_FRINGE * fringe) / max(uSunDirW.y, 0.05));
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Uniforms/varyings/functions of the snow surface (fragment, before lighting).
+export const snowParsGLSL = /* glsl */`
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+uniform sampler2D tMask;        // near grid: R piste, G forest, B rock
+uniform sampler2D tPiste;       // near grid, R32F: signed lateral offset from piste centreline (m)
+uniform vec4 uNearBounds;       // near data bounds: xmin, zmin, xmax, zmax
+uniform vec2 uNearSize;         // near grid size (texels)
+uniform vec4 uNearRect;         // near rectangle (where near data is used): xmin, zmin, xmax, zmax
+uniform float uBlendWidth;
+uniform sampler2D tTerrainShadowNear; // sun visibility over the near rectangle
+uniform sampler2D tTerrainShadowFar;  // sun visibility over the far bounds
+uniform vec4 uFarBounds;
+uniform float uTerrainShadowOn;
+uniform vec2 uWindDir;          // unit, direction the wind blows towards (xz)
+
+// Globals filled in main() and read by the lighting functions.
+float gWrap = 0.0;
+float gSpecScale = 1.0;   // forest canopies and rock: little specular sheen
+float gDirectScale = 1.0; // canopy self-shadowing: tree crowns shade each other
+float gGlint = 0.0;
+vec3 gGlintN = vec3(0.0, 0.0, 1.0);
+float gTerrainShadow = 1.0;
+float gShadowMapW = 1.0;
+uniform vec4 uTreeRect;         // where 3D trees stand (trees.js): xmin, zmin, xmax, zmax
+uniform vec2 uTreePaint;        // camera distance range over which the painted canopy returns
+uniform float uDebugView;       // 0 off, 1 albedo, 2 masks (r piste, g forest, b rock), 3 detail normal, 4 exposure
+uniform float uSnowDepth;       // 1 deep mid-winter .. 0 thin cover (look.js); default 0.8
+uniform float uFresh;           // fresh snow over everything, pistes too (0 none .. 1 a night's snowfall)
+vec3 gDebug = vec3(0.0);
+
+float nearBlend(vec2 xz) {
+  vec4 e = vec4(xz.x - uNearRect.x, uNearRect.z - xz.x, xz.y - uNearRect.y, uNearRect.w - xz.y);
+  float d = min(min(e.x, e.y), min(e.z, e.w));
+  return d <= 0.0 ? 0.0 : smoothstep(0.0, uBlendWidth, d);
+}
+float nearBlendW(vec2 xz, float width) {
+  vec4 e = vec4(xz.x - uNearRect.x, uNearRect.z - xz.x, xz.y - uNearRect.y, uNearRect.w - xz.y);
+  return clamp(min(min(e.x, e.y), min(e.z, e.w)) / width, 0.0, 1.0);
+}
+vec2 nearUV(vec2 xz) { return (xz - uNearBounds.xy) / (uNearBounds.zw - uNearBounds.xy); }
+
+// Lateral offset t (m) from the piste centreline, bilinear by hand (R32F, nearest),
+// plus its gradient in world xz (unit-ish vector pointing across the piste).
+float pisteOffset(vec2 xz, out vec2 grad) {
+  vec2 f = nearUV(xz) * uNearSize - 0.5;
+  f = clamp(f, vec2(0.0), uNearSize - 1.001);
+  ivec2 i = ivec2(floor(f));
+  vec2 t = f - vec2(i);
+  float a = texelFetch(tPiste, i, 0).r;
+  float b = texelFetch(tPiste, i + ivec2(1, 0), 0).r;
+  float c = texelFetch(tPiste, i + ivec2(0, 1), 0).r;
+  float d = texelFetch(tPiste, i + ivec2(1, 1), 0).r;
+  vec2 cell = (uNearBounds.zw - uNearBounds.xy) / uNearSize;
+  grad = vec2(mix(b - a, d - c, t.y) / cell.x, mix(c - a, d - b, t.x) / cell.y);
+  return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+float terrainShadowAt(vec2 xz) {
+  if (uTerrainShadowOn < 0.5) return 1.0;
+  vec2 uvN = (xz - uNearRect.xy) / (uNearRect.zw - uNearRect.xy);
+  if (all(greaterThan(uvN, vec2(0.0))) && all(lessThan(uvN, vec2(1.0)))) return texture(tTerrainShadowNear, uvN).r;
+  return texture(tTerrainShadowFar, (xz - uFarBounds.xy) / (uFarBounds.zw - uFarBounds.xy)).r;
+}
+
+float snowCombineShadow(float shadowMap) {
+  return mix(gTerrainShadow, shadowMap, gShadowMapW);
+}
+
+// Anisotropic fBm with analytic gradient: q-space = rotated/stretched world xz.
+// Returns gradient of height (dh/dx, dh/dz) in world units.
+vec2 windSculpt(vec2 xz, float pix, float amp) {
+  vec2 w = uWindDir, c = vec2(-w.y, w.x);
+  vec2 g = vec2(0.0);
+  // wavelength (m), amplitude (m), stretch along the wind
+  const vec3 oct[6] = vec3[6](vec3(70.0, 1.1, 1.4), vec3(23.0, 0.50, 1.6), vec3(5.5, 0.085, 2.6), vec3(1.4, 0.016, 2.0), vec3(0.33, 0.0035, 1.3), vec3(0.075, 0.0007, 1.0));
+  for (int k = 0; k < 6; k++) {
+    float lambda = oct[k].x;
+    float fade = octaveFade(lambda / oct[k].z, pix);
+    if (fade <= 0.0) break;
+    vec2 q = vec2(dot(xz, w) / oct[k].z, dot(xz, c)) / lambda + float(k) * 17.3;
+    vec3 n = tnoised(q);
+    // d/dxz = d/dq * dq/dxz ; dq/dxz rows: w/(stretch*lambda), c/lambda
+    vec2 dxz = (n.y * w / oct[k].z + n.z * c) / lambda;
+    g += dxz * oct[k].y * fade;
+  }
+  return g * amp;
+}
+
+// Rock relief on a plane: big blocks, then ridged cracks and grain. Each octave turned a different way (and
+// the caller warps the coordinates), so the noise texture's tiling never shows as repeated ('stamped') patches.
+vec2 rockDetail(vec2 xz, float pix, out float hval) {
+  vec2 g = vec2(0.0); hval = 0.0;
+  float lambda = 16.0, a = 1.6;
+  mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+  mat2 rot = mat2(1.0);
+  for (int k = 0; k < 5; k++) {
+    float fade = octaveFade(lambda, pix);
+    if (fade <= 0.0) break;
+    vec2 q = rot * xz;
+    vec3 n = tnoised(q / lambda + float(k) * 7.1);
+    // ridged: 1 - |n| gives sharp crests (cracks between blocks)
+    float s = n.x < 0.0 ? -1.0 : 1.0;
+    hval += (1.0 - abs(n.x)) * a * fade;
+    g += -s * (transpose(rot) * n.yz) / lambda * a * fade;
+    lambda *= 0.45; a *= 0.42;
+    rot = turn * rot;
+  }
+  return g;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Snow surface: replaces <normal_fragment_maps>. Sets world-space detail normal,
+// albedo (diffuseColor), roughness and the lighting globals.
+export const snowSurfaceGLSL = /* glsl */`
+{
+  vec3 wp = vWorldPos;
+  vec3 nG = normalize(vWorldNormal);
+  vec3 dpx = dFdx(wp), dpy = dFdy(wp);
+  float pix = max(length(dpx), length(dpy)); // metres per pixel
+  float camDist = length(wp - cameraPosition);
+
+  // ---- masks: near data where available, altitude/slope rules elsewhere ----
+  float nLarge = tvnoise(wp.xz / 140.0) + 0.5 * tvnoise(wp.xz / 47.0 + 3.1);
+  float nHuge = tvnoise(wp.xz / 900.0 + 5.7);
+  // near masks fade out over a wide, noisy band so the rectangle edge never shows as a line
+  float wNear = nearBlend(wp.xz);
+  float wMask = smoothstep(0.15, 0.85, nearBlendW(wp.xz, 420.0) + 0.45 * nLarge);
+  vec4 nm4 = texture(tMask, nearUV(wp.xz));
+  vec3 nm = nm4.rgb;
+  // exposure (where the snow thins first): near grid from the terrain's shape (terrain-exposure.js);
+  // beyond it a rule from slope and aspect (steep and sunny), broken up by noise
+  float aspectS = nG.z / max(length(nG.xz), 1e-3);                  // +1 facing south
+  float exposureRule = 0.15 + 0.4 * smoothstep(0.98, 0.8, nG.y) * max(0.0, aspectS) + 0.12 * nLarge;
+  float rockRule = smoothstep(0.83, 0.73, nG.y + 0.04 * nLarge + 0.035 * tvnoise(wp.xz / 23.0 + 1.3));
+  // Far forest rule (no forest data out there): below a noisy treeline, on moderate
+  // slopes, not on flat valley floors/meadows, favouring north-facing slopes, in big patches.
+  float aspectN = -nG.z / max(length(nG.xz), 1e-3);                 // +1 facing north
+  float fElev = 1.0 - smoothstep(1980.0, 2200.0, wp.y + 90.0 * nLarge);
+  float fSlope = smoothstep(0.995, 0.965, nG.y) * (1.0 - smoothstep(0.78, 0.69, nG.y));
+  float fLow = 1.0 - smoothstep(1650.0, 1950.0, wp.y);              // Val d'Aran flanks: mostly wooded
+  float fProb = fElev * fSlope * (0.55 + 0.45 * aspectN + 0.35 * fLow) + 0.35 * nHuge + 0.15 * nLarge;
+  float forestRule = smoothstep(0.38, 0.62, fProb);
+  float piste = nm.r * wNear;
+  float forest = mix(forestRule, nm.g, wMask);
+  float rock = mix(rockRule, nm.b, wMask);
+  float exposure = mix(exposureRule, nm4.a, wMask);
+  // ragged forest edges and clumps/clearings instead of a flat raster patch
+  float clump = 0.0;
+  if (forest > 0.01) clump = tvnoise(wp.xz / 19.0) * 0.7 + tvnoise(wp.xz / 6.3 + 9.0) * 0.3;
+  forest = smoothstep(0.30, 0.70, forest + 0.55 * clump) * smoothstep(0.02, 0.2, forest);
+  forest *= 1.0 - piste;
+  // Where 3D trees stand, the ground under them is snowy forest floor; the painted canopy
+  // (dark tone, crown bumps) only comes back far away, where the trees are a few pixels.
+  float inTrees = step(uTreeRect.x, wp.x) * step(wp.x, uTreeRect.z) * step(uTreeRect.y, wp.z) * step(wp.z, uTreeRect.w);
+  float canopyPaint = mix(1.0, smoothstep(uTreePaint.x, uTreePaint.y, camDist), inTrees);
+  float forestFloor = forest * (1.0 - canopyPaint);
+
+  vec2 g = vec2(0.0); // detail height gradient (dh/dx, dh/dz)
+  float pisteAmt = smoothstep(0.15, 0.6, piste);
+  // wind ripples lie on gentle slopes; on steep faces they'd be stretched down the fall line into streaks
+  // fresh snow: softer, rounder drifts off the pistes, a soft layer over the groomed ones
+  g += windSculpt(wp.xz, pix, mix(mix(1.0, 0.65, uFresh), mix(0.28, 0.55, uFresh), pisteAmt) * smoothstep(0.6, 0.85, nG.y));
+
+  // ---- piste: lateral offset field gives corduroy parallel to the piste ----
+  float passShade = 0.0;
+  if (pisteAmt > 0.0 && pix < 2.0) {
+    vec2 tGrad;
+    float t = pisteOffset(wp.xz, tGrad);
+    float tGradLen = max(length(tGrad), 1e-4);
+    vec2 across = tGrad / tGradLen;
+    // footprint of one pixel in t (chain rule on the screen derivatives taken above, so no
+    // derivative is evaluated inside this branch)
+    float tPix = max(abs(dot(tGrad, dpx.xz)), abs(dot(tGrad, dpy.xz)));
+    // corduroy: ~4.5 cm ribs, normal tilts across the piste
+    const float P = 0.045;
+    float passW = 4.6;
+    float passId = floor(t / passW);
+    float ph = hash12(vec2(passId, 7.0));
+    float fadeC = 1.0 - smoothstep(0.07, 0.2, tPix / P);
+    if (fadeC > 0.0) {
+      float s = 6.2831853 * (t / P + ph);
+      float rib = cos(s);
+      rib = sign(rib) * pow(abs(rib), 0.6); // rounded ribs, sharper grooves
+      // ribs are not machine-perfect: amplitude wanders along and across the piste
+      float wander = 0.55 + 0.45 * tvnoise(wp.xz / 1.7 + 4.0);
+      g += across * 0.055 * wander * rib * fadeC * pisteAmt * (1.0 - 0.85 * uFresh); // fresh snow fills the ribs
+    }
+    // groomer passes: each ~4.6 m pass a hair brighter or darker than its neighbour
+    float fadeP = 1.0 - smoothstep(0.15, 0.4, tPix / passW);
+    passShade = (ph - 0.5) * 0.035 * fadeP * pisteAmt * (1.0 - 0.8 * uFresh);
+  }
+
+  // ---- forest canopy texture (no trees yet): crowns as bumps, dark tone ----
+  if (forest > 0.01) {
+    float f1 = octaveFade(7.0, pix), f2 = octaveFade(2.6, pix);
+    vec3 c1 = tnoised(wp.xz / 7.0 + 31.0);
+    vec3 c2 = tnoised(wp.xz / 2.6 + 11.0);
+    g += (c1.yz / 7.0 * 2.2 * f1 + c2.yz / 2.6 * 0.8 * f2) * forest * canopyPaint;
+  }
+
+  // ---- rock: two projections (top-down and the upright plane the slope faces most) blended by the
+  // surface's facing, so faces of any direction get undistorted relief (no smearing into streaks) ----
+  float rockH = 0.0, rn = 0.0;
+  vec3 rockP = vec3(0.0);
+  // only where rock can show (a trace of the far slope rule on gentle ground never does): saves the
+  // three projections over most of the far mountains
+  bool rockLive = rock > 0.12 && (nG.y < 0.95 || rock > 0.4);
+  // far away (a pixel spans metres) the relief is below a pixel: a coarse tone instead (cheap, and the
+  // fine noise sampled that sparsely would only thrash the texture cache)
+  bool rockFine = rockLive && pix < 3.0;
+  if (rockLive && !rockFine) {
+    rockH = 1.4 + 0.5 * tvnoise(wp.xz / 37.0 + 3.0);
+    rn = 0.5 * tvnoise(wp.xz / 19.0 + 7.0);
+  }
+  if (rockFine) {
+    // one gentle warp for the whole pixel, shared by both projections
+    vec3 q = wp + 7.0 * vec3(tvnoise(wp.xz / 41.0 + 2.3), tvnoise(wp.xz / 41.0 + 14.2), tvnoise(wp.xz / 41.0 + 8.9));
+    bool faceX = abs(nG.x) > abs(nG.z);
+    float wy = pow(abs(nG.y), 4.0), ws = pow(faceX ? abs(nG.x) : abs(nG.z), 4.0);
+    float sw = wy + ws; wy /= sw; ws /= sw;
+    float hY = 0.0, hS = 0.0;
+    vec2 gY = rockDetail(q.xz, pix, hY);                                      // top-down: (x, z)
+    vec2 gS = ws > 0.02 ? rockDetail((faceX ? q.zy : q.xy) + 13.7, pix, hS) : vec2(0.0); // upright plane
+    vec3 pS = faceX ? vec3(0.0, gS.y, gS.x) : vec3(gS.x, gS.y, 0.0);
+    rockP = wy * vec3(gY.x, 0.0, gY.y) + ws * pS;
+    rockH = wy * hY + ws * hS;
+    rn = wy * tvnoise(q.xz / 2.3) + ws * tvnoise((faceX ? q.zy : q.xy) / 2.3);
+  }
+
+  vec3 nSnow = normalize(nG + vec3(-g.x, 0.0, -g.y));
+  vec3 rockT = rockP - nG * dot(rockP, nG);   // gradient in the tangent plane (no wind ripples: they streak)
+  vec3 nRock = normalize(nG - 2.2 * rockT);
+  // snow stays on ledges and in the cracks: exposed rock where the detailed surface is steep and proud;
+  // a narrow threshold so the snow line is crisp and broken, not a soft blob
+  // in winter, rock only shows on steep faces (> ~25–35°): that too moves the snow line, not a fade,
+  // so the edge stays crisp where an outcrop flattens out
+  float steepRock = smoothstep(0.93, 0.80, nG.y);
+  float thinning = 0.8 - uSnowDepth; // > 0: less snow than a good winter day, < 0: more
+  // deep snow buries it: deep powder leaves only the steepest, most exposed rock; knee-deep none
+  float buried = 2.0 * max(0.0, uSnowDepth - 0.8), gone = 1.0 - smoothstep(1.1, 1.2, uSnowDepth);
+  float rockCover = smoothstep(0.43, 0.57, rock + 0.5 * (rockH - 1.4) - 1.5 * (nRock.y - nG.y) - 0.7 * (1.0 - steepRock) + 0.35 * thinning - buried);
+  rockCover *= rockLive ? gone : 0.0;
+
+  // ---- bare ground: where exposure beats the snow depth (wind-scoured crests first, then steep sunny
+  // slopes, then the rest as the snow thins); patchy, broken edges; never on pistes or under forest ----
+  float groundCover = 0.0, thinSnow = 0.0;
+  vec3 nGround = nG;
+  float groundTone = 0.0;
+  float threshold = uSnowDepth;  // exposure 0.15 on open slopes, ~0.85+ on scoured crests
+  // the breakup noise can add at most ~0.4: skip it all where even that can't reach the thin-snow band
+  if (exposure + 0.4 + 0.08 * nLarge - threshold > -0.14) {
+    float fb1 = octaveFade(2.7, pix), fb2 = octaveFade(0.8, pix);
+    float brk = 0.55 * tvnoise(wp.xz / 13.0 + 6.1) + 0.3 * tvnoise(wp.xz / 4.1 + 1.9) + 0.15 * fb1 * tvnoise(wp.xz / 1.3 + 4.7);
+    float arg = exposure + 0.4 * brk + 0.08 * nLarge - threshold;
+    float allowed = (1.0 - pisteAmt) * (1.0 - smoothstep(0.2, 0.6, forest)) * gone;
+    groundCover = smoothstep(0.0, 0.05, arg) * allowed;
+    thinSnow = smoothstep(-0.14, 0.0, arg) * allowed;     // the snow just short of it: thin, a little dirty
+    if (groundCover > 0.0) {
+      // tussocks of flattened grass: bumps at ~0.9 m and ~0.3 m
+      float fT = octaveFade(0.3, pix), fB = octaveFade(0.05, pix);
+      vec3 t1 = tnoised(wp.xz / 0.9 + 21.0);
+      vec3 t2 = tnoised(wp.xz / 0.3 + 5.0);
+      vec2 gg = t1.yz / 0.9 * 0.14 * fb2 + t2.yz / 0.3 * 0.035 * fT;
+      nGround = normalize(nG + vec3(-gg.x, 0.0, -gg.y));
+      // blades combed downhill by the snow that lay on them: fine streaks along the fall line
+      float hl = length(nG.xz);
+      vec2 down = hl > 1e-3 ? nG.xz / hl : vec2(1.0, 0.0), across = vec2(-down.y, down.x);
+      float blades = tvnoise(vec2(dot(wp.xz, down) / 0.4, dot(wp.xz, across) / 0.045) + 3.3);
+      groundTone = 0.55 + 0.25 * tvnoise(wp.xz / 4.3 + 2.2) + 0.2 * t1.x + 0.12 * t2.x * fT + 0.3 * blades * fB + 0.1 * nLarge;
+      // dark earth and stones between the tussocks, in patches; most where the cover is thinnest (edges)
+      groundTone -= 0.6 * smoothstep(0.2, 0.6, tvnoise(wp.xz / 2.9 + 8.3) + 0.35 * (1.0 - t1.x) * 0.5 + 0.3 * (1.0 - groundCover));
+      // near the edge, old snow lingers in the hollows between tussocks
+      float linger = smoothstep(0.3, 0.05, arg) * smoothstep(0.1, -0.35, t1.x + 0.5 * t2.x * fT);
+      groundCover *= 1.0 - linger;
+    }
+  }
+
+  // ---- albedo / roughness ----
+  vec3 snowAlb = mix(vec3(0.84, 0.865, 0.90), vec3(0.86, 0.88, 0.91), pisteAmt);
+  snowAlb = mix(snowAlb, vec3(0.90, 0.915, 0.94), 0.8 * uFresh); // new snow: whiter
+  snowAlb *= 1.0 + passShade + 0.025 * nLarge;
+  vec3 forestAlb = mix(vec3(0.020, 0.030, 0.026), vec3(0.040, 0.048, 0.043), 0.5 + 0.5 * clump);
+  // seen from afar a forest after big snowfalls is frosted grey, not dark green: snow on the crowns
+  // (with the trees' own snow load: deep powder a little, knee-deep and fresh snow more)
+  float crownSnow = 0.18 * smoothstep(0.8, 1.0, uSnowDepth) + 0.3 * smoothstep(1.0, 1.25, uSnowDepth) + 0.1 * uFresh;
+  forestAlb = mix(forestAlb, vec3(0.55, 0.57, 0.6), crownSnow * (0.75 + 0.25 * clump));
+  float forestDensity = forest * mix(0.92, 0.99, smoothstep(-0.4, 0.5, clump)) * canopyPaint;
+  snowAlb *= 1.0 - 0.12 * forestFloor; // needles and bark litter in the snow under the trees
+  // granite: mid grey with lighter faces and darker cracks, warm (lichen, iron) in big soft patches
+  float rockTone = clamp(0.5 + 0.6 * rn + 0.45 * (rockH - 1.4) + 0.15 * nLarge, 0.0, 1.0);
+  vec3 rockAlb = mix(vec3(0.10, 0.098, 0.094), vec3(0.30, 0.29, 0.275), rockTone);
+  rockAlb = mix(rockAlb, rockAlb * vec3(1.12, 0.98, 0.82), smoothstep(-0.2, 0.6, tvnoise(wp.xz / 63.0 + 4.4)));
+
+  snowAlb *= 1.0 - 0.07 * thinSnow * (1.0 - groundCover);
+  // dry winter grass, yellow-brown, with darker earth showing between the tussocks
+  float gt = clamp(groundTone, 0.0, 1.0);
+  vec3 grassAlb = gt < 0.5 ? mix(vec3(0.10, 0.08, 0.06), vec3(0.24, 0.21, 0.13), gt * 2.0)     // earth -> olive
+                           : mix(vec3(0.24, 0.21, 0.13), vec3(0.42, 0.34, 0.20), gt * 2.0 - 1.0); // olive -> straw
+  vec3 alb = mix(snowAlb, forestAlb, forestDensity);
+  alb = mix(alb, grassAlb, groundCover * (1.0 - forestDensity));
+  alb = mix(alb, rockAlb, rockCover);
+  diffuseColor.rgb = alb;
+  roughnessFactor = mix(mix(0.8, mix(0.7, 0.8, uFresh), pisteAmt), 0.85, max(max(rockCover, forestDensity), groundCover));
+
+  vec3 nW = normalize(mix(mix(nSnow, nGround, groundCover), nRock, rockCover));
+  normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
+
+  float snowFrac = (1.0 - rockCover) * (1.0 - forestDensity) * (1.0 - groundCover);
+  gDebug = uDebugView < 1.5 ? alb : uDebugView < 2.5 ? vec3(pisteAmt, max(forestDensity, groundCover * 0.6), rockCover) : uDebugView < 3.5 ? nW * 0.5 + 0.5 : vec3(exposure);
+  gWrap = 0.22 * snowFrac;
+  gSpecScale = 1.0 - 0.95 * forestDensity - 0.5 * rockCover - 0.6 * groundCover * (1.0 - rockCover);
+  gDirectScale = 1.0 - 0.45 * forestDensity;
+
+  // ---- glints: sparse facets in world-space cells, close range only ----
+  gGlint = 0.0;
+  float cellS = 0.016;
+  float wG = 1.0 - smoothstep(0.006, 0.014, pix);
+  if (wG > 0.0 && snowFrac > 0.2) {
+    vec2 cell = floor(wp.xz / cellS);
+    vec3 r = hash32(cell + vec2(311.0, 17.0));
+    vec3 r2 = hash32(cell + vec2(-71.0, 905.0));
+    // one crystal per cell, drawn as a ~1 pixel point (a lit cell would read as glitter)
+    vec2 crystal = (cell + 0.2 + 0.6 * r2.xy) * cellS;
+    float spot = 1.0 - smoothstep(0.35 * pix, 0.9 * pix, length(wp.xz - crystal));
+    // random facet within ~30° of the surface normal
+    float a = r.x * 6.2831853, rr = 0.55 * sqrt(r.y);
+    vec3 tA = normalize(cross(nW, vec3(0.0, 0.0, 1.0)));
+    vec3 tB = cross(nW, tA);
+    vec3 facet = normalize(nW + (cos(a) * tA + sin(a) * tB) * rr);
+    gGlintN = normalize((viewMatrix * vec4(facet, 0.0)).xyz);
+    gGlint = wG * snowFrac * spot * step(0.5, r2.z); // only some cells hold a reflective crystal
+  }
+
+  // ---- shadow: shadow-map near the camera, precomputed terrain visibility beyond ----
+  gTerrainShadow = terrainShadowAt(wp.xz);
+  gShadowMapW = 0.0;
+  #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+    vec3 sc = vDirectionalShadowCoord[ 0 ].xyz / vDirectionalShadowCoord[ 0 ].w;
+    float edge = min(min(sc.x, 1.0 - sc.x), min(sc.y, 1.0 - sc.y));
+    gShadowMapW = smoothstep(0.0, 0.15, edge);
+  #endif
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Lighting override: wrap diffuse (snow scatters light below the surface, so the
+// terminator is soft) + subtle glints. Inserted after <lights_physical_pars_fragment>.
+export const snowLightingGLSL = /* glsl */`
+void RE_Direct_Snow( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
+  float NoL = dot( geometryNormal, directLight.direction );
+  float dotNL = saturate( NoL );
+  vec3 irradiance = dotNL * directLight.color;
+  reflectedLight.directSpecular += irradiance * gSpecScale * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );
+  float wrapped = saturate( ( NoL + gWrap ) / ( 1.0 + gWrap ) );
+  reflectedLight.directDiffuse += wrapped * gDirectScale * directLight.color * BRDF_Lambert( material.diffuseColor );
+  if ( gGlint > 0.0 && dotNL > 0.0 ) {
+    vec3 H = normalize( directLight.direction + geometryViewDir );
+    float NoV = saturate( dot( geometryNormal, geometryViewDir ) );
+    float lobe = pow( saturate( dot( gGlintN, H ) ), 700.0 );
+    float grazing = mix( 0.35, 1.0, pow( 1.0 - NoV, 2.0 ) );
+    reflectedLight.directSpecular += directLight.color * lobe * grazing * gGlint * 2.5;
+  }
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_Snow
+`;

@@ -1,0 +1,127 @@
+// Rider input: Gamepad API (standard mapping) with keyboard fallback. Browser only.
+//
+// poll() -> { edge: -1 heelside .. +1 toeside, brake: 0..1, crouch: 0..1, jump: boolean, push: 0 | 1,
+//            flip: -1 back .. +1 forward }
+//
+// Gamepad (standard mapping): left stick X -> edge, B or LT -> brake,
+// RT or left stick down -> crouch, A -> jump, left stick up -> push (skate).
+// Keyboard: ←/→ or A/D edge, ↓/S brake, Space jump, Shift crouch, ↑/W push.
+// In the air the same controls do tricks (board.js): edge spins, flip (↑/↓, stick up/down) flips.
+// On the snow flip does nothing.
+// Keys are ramped (not binary) so a tap is a small edge and holding rolls onto the edge.
+// Whichever device gives the larger value wins, so both can be used at once.
+// add(source): another device (touch.js) with poll(dt) -> the same shape, or null when idle.
+
+const STICK_DEADZONE = 0.12;
+const STICK_PUSH = 0.5;      // left stick pushed up past this = skate
+const TRIGGER_DEADZONE = 0.05;
+// keyboard ramps, units per second
+const EDGE_RAMP_UP = 2.5;    // 0 -> full edge in 0.4 s
+const EDGE_RAMP_DOWN = 4.0;  // release returns to flat a bit faster
+const BRAKE_RAMP = 6.0;
+const CROUCH_RAMP = 5.0;
+
+const KEYS = {
+  left: ['ArrowLeft', 'KeyA'],
+  right: ['ArrowRight', 'KeyD'],
+  brake: ['ArrowDown', 'KeyS'],
+  push: ['ArrowUp', 'KeyW'],
+  jump: ['Space'],
+  crouch: ['ShiftLeft', 'ShiftRight'],
+};
+const HANDLED = new Set(Object.values(KEYS).flat());
+
+function deadzone(v, dz) {
+  const a = Math.abs(v);
+  if (a < dz) return 0;
+  return Math.sign(v) * Math.min(1, (a - dz) / (1 - dz));
+}
+
+function approach(cur, target, upRate, downRate, dt) {
+  const toward0 = Math.abs(target) < Math.abs(cur) || Math.sign(target) !== Math.sign(cur);
+  const rate = toward0 ? downRate : upRate;
+  const d = target - cur;
+  const stepMax = rate * dt;
+  return Math.abs(d) <= stepMax ? target : cur + Math.sign(d) * stepMax;
+}
+
+export function createInput() {
+  const down = new Set();
+  const kb = { edge: 0, brake: 0, crouch: 0, flip: 0 };
+  const sources = [];
+  let last = performance.now();
+
+  window.addEventListener('keydown', (e) => {
+    if (!HANDLED.has(e.code)) return;
+    e.preventDefault(); // arrows/space would scroll the page
+    down.add(e.code);
+  });
+  window.addEventListener('keyup', (e) => down.delete(e.code));
+  window.addEventListener('blur', () => down.clear()); // no stuck keys after alt-tab
+
+  const any = (list) => list.some((c) => down.has(c));
+
+  function pad() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let best = null;
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      if (!best || (p.mapping === 'standard' && best.mapping !== 'standard')) best = p;
+    }
+    return best;
+  }
+
+  const btn = (p, i) => {
+    const b = p.buttons[i];
+    return b ? (typeof b === 'object' ? b.value : b) : 0;
+  };
+  const pressed = (p, i) => {
+    const b = p.buttons[i];
+    return !!b && (typeof b === 'object' ? b.pressed : b > 0.5);
+  };
+
+  function poll() {
+    const now = performance.now();
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+    last = now;
+
+    // keyboard, ramped
+    const edgeTarget = (any(KEYS.right) ? 1 : 0) - (any(KEYS.left) ? 1 : 0);
+    kb.edge = approach(kb.edge, edgeTarget, EDGE_RAMP_UP, EDGE_RAMP_DOWN, dt);
+    kb.brake = approach(kb.brake, any(KEYS.brake) ? 1 : 0, BRAKE_RAMP, BRAKE_RAMP, dt);
+    kb.crouch = approach(kb.crouch, any(KEYS.crouch) ? 1 : 0, CROUCH_RAMP, CROUCH_RAMP, dt);
+    const flipTarget = (any(KEYS.push) ? 1 : 0) - (any(KEYS.brake) ? 1 : 0); // ↑ forward, ↓ back
+    kb.flip = approach(kb.flip, flipTarget, EDGE_RAMP_UP, EDGE_RAMP_DOWN, dt);
+    const out = { edge: kb.edge, brake: kb.brake, crouch: kb.crouch, jump: any(KEYS.jump), push: any(KEYS.push) ? 1 : 0,
+      flip: kb.flip };
+
+    // gamepad
+    const p = pad();
+    if (p) {
+      const sx = deadzone(p.axes[0] || 0, STICK_DEADZONE);
+      const sy = deadzone(p.axes[1] || 0, STICK_DEADZONE); // +1 = stick down
+      const brake = Math.max(btn(p, 1), deadzone(btn(p, 6), TRIGGER_DEADZONE)); // B, LT
+      const crouch = Math.max(deadzone(btn(p, 7), TRIGGER_DEADZONE), Math.max(0, sy)); // RT, stick down
+      if (Math.abs(sx) > Math.abs(out.edge)) out.edge = sx;
+      out.brake = Math.max(out.brake, brake);
+      out.crouch = Math.max(out.crouch, crouch);
+      out.jump = out.jump || pressed(p, 0); // A
+      if (sy < -STICK_PUSH) out.push = 1;
+      if (Math.abs(sy) > Math.abs(out.flip)) out.flip = -sy; // stick up = forward flip
+    }
+
+    for (const src of sources) {
+      const t = src.poll(dt);
+      if (!t) continue;
+      if (Math.abs(t.edge) > Math.abs(out.edge)) out.edge = t.edge;
+      out.brake = Math.max(out.brake, t.brake);
+      out.crouch = Math.max(out.crouch, t.crouch);
+      out.jump = out.jump || t.jump;
+      out.push = Math.max(out.push, t.push);
+      if (Math.abs(t.flip || 0) > Math.abs(out.flip)) out.flip = t.flip;
+    }
+    return out;
+  }
+
+  return { poll, add: (src) => sources.push(src), connected: () => !!pad() };
+}

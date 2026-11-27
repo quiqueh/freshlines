@@ -1,0 +1,179 @@
+// The rider (rider-model.js, posed by rider-pose.js from the board state) and the chase camera.
+// Resort-agnostic.
+import * as THREE from 'three';
+import { createRiderModel } from './rider-model.js';
+import { createPoser } from './rider-pose.js';
+import { loadSkinnedRider } from './rider-skinned.js';
+import { createStabilizer, keepClear } from './view-stabilizer.js';
+import { createTrickView } from './trick-view.js';
+import { FEATURES } from './features.js';
+
+// The rigged rider mesh; if it's missing or fails to load, the code figure stays.
+const RIDER_GLB = new URL('../assets/rider.glb', import.meta.url).href;
+
+// Local frame: -z = nose, +x = toe side, +y = up.
+export function createRider(look) {
+  const group = new THREE.Group();
+  const model = createRiderModel(look);
+  group.add(model.object3d);
+  const poser = createPoser(undefined, { jump: FEATURES.jump, expr: FEATURES.expr });
+  const tricks = createTrickView();
+  let skinned = null, headVisible = true;
+  loadSkinnedRider(RIDER_GLB, look).then((r) => {
+    skinned = r;
+    r.setHeadVisible(headVisible);
+    model.object3d.add(r.object3d); // same frame as the board (rider-model.js root)
+    model.setFigureVisible(false);
+  }).catch((err) => console.warn('rider: using the code figure:', err.message));
+
+  const riderUp = new THREE.Vector3(0, 1, 0);
+  const basis = new THREE.Matrix4(), roll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1);
+  const n = new THREE.Vector3(), nose = new THREE.Vector3(), right = new THREE.Vector3(), back = new THREE.Vector3();
+  // a flip turns the whole body about its middle (PIVOT m above the board), not about the feet
+  const PIVOT = 0.75;
+  const flipQ = new THREE.Quaternion(), flipInv = new THREE.Quaternion(), flipAxis = new THREE.Vector3();
+  const pivot = new THREE.Vector3(), off = new THREE.Vector3();
+
+  // knee-deep snow: the board rides under the surface, deeper when slow, planing up a little at speed;
+  // out of it in the air (eased, so a landing sinks in)
+  let sink = 0;
+  const SINK = 0.4; // m at walking pace
+  function place(s, dt, snap = false) {
+    const view = tricks.update(s, snap ? 0 : dt);
+    const deep = s.surface?.deep || 0;
+    const sinkTo = s.airborne ? 0 : SINK * deep * (1 - 0.45 * THREE.MathUtils.smoothstep(s.speed, 3, 12));
+    sink = snap ? sinkTo : sink + (sinkTo - sink) * (1 - Math.exp(-dt * (sinkTo > sink ? 5 : 9)));
+    // up vector: surface normal when riding, eased so landings and bumps don't snap
+    n.set(s.normal.x, s.normal.y, s.normal.z);
+    if (snap) riderUp.copy(n);
+    else riderUp.lerp(n, 1 - Math.exp(-dt * (s.airborne ? 3 : 18))).normalize();
+    nose.set(Math.sin(s.heading), 0, -Math.cos(s.heading));
+    nose.addScaledVector(riderUp, -nose.dot(riderUp)).normalize();
+    right.crossVectors(nose, riderUp).normalize();
+    basis.makeBasis(right, riderUp, back.copy(nose).negate());
+    group.quaternion.setFromRotationMatrix(basis);
+    // roll onto the edge: toeside (+) puts the toe side down, rider leans into the turn
+    roll.setFromAxisAngle(zAxis, -s.edgeAngle);
+    group.quaternion.multiply(roll);
+    group.position.set(s.position.x, s.position.y - sink, s.position.z);
+    // a flip: the whole body turned about its middle
+    flipQ.setFromAxisAngle(flipAxis.set(view.flipAxis.x, view.flipAxis.y, view.flipAxis.z), view.flip);
+    flipInv.copy(flipQ).invert();
+    pivot.copy(group.position).addScaledVector(riderUp, PIVOT);
+    group.quaternion.premultiply(flipQ);
+    group.position.copy(pivot).add(off.copy(riderUp).multiplyScalar(-PIVOT).applyQuaternion(flipQ));
+    // sunk in deep snow, the board planes nose-up: pitched about its middle so the nose (0.78 m ahead,
+    // 5 cm of rise, the model 3 cm up) stays ~6 cm over the snow; the tail goes deeper (boots are buried)
+    model.setNoseUp(Math.asin(THREE.MathUtils.clamp((sink - 0.03 - 0.05 + 0.06) / 0.78, 0, 0.56)));
+    const pose = poser.update(s, snap ? 0.1 : dt);
+    model.apply(pose);
+    skinned?.apply(pose);
+  }
+
+  // eyes for the first-person view, in world space: a little above and in front of the head (forward =
+  // look direction), so the board and front leg sit at the bottom of the view. Where the head would be
+  // without the flip: the camera smooths that path, then flipView turns the view with the body
+  function eyePosition(out, forward) {
+    group.updateMatrixWorld(true);
+    (skinned ? skinned.head : model.head).getWorldPosition(out);
+    out.sub(pivot).applyQuaternion(flipInv).add(pivot);
+    out.y += skinned ? 0.1 : 0.12;
+    if (forward) out.addScaledVector(forward, 0.2);
+    return out;
+  }
+  // moves a camera position {x,y,z} out of the shoulders, arms and chest (a tight toeside turn
+  // otherwise swings them through the camera: a flash of jacket)
+  function clearOfBody(p) { return skinned ? keepClear(p, skinned.bodyCapsules()) : p; }
+  // first person: no head (helmet, goggles) flashing at the edge of the view; its shadow stays
+  function setFirstPerson(on) {
+    headVisible = !on;
+    model.setHeadVisible(headVisible);
+    skinned?.setHeadVisible(headVisible);
+  }
+
+  // first person: the view turns with a flip as the body does, about the same middle (p a point, dirs directions; in place)
+  function flipView(p, ...dirs) {
+    p.sub(pivot).applyQuaternion(flipQ).add(pivot);
+    for (const d of dirs) d.applyQuaternion(flipQ);
+    return p;
+  }
+
+  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view };
+}
+
+// First-person camera: at the rider's eyes, looking down the line (the same nose/travel blend as the
+// chase camera) and tilted down so the board, boots and knees sit in the lower part of the view.
+// Height is stabilised and the horizon tilts only a share of the body's lean (view-stabilizer.js).
+export function createFirstPersonCam(camera) {
+  const stab = createStabilizer();
+  const dir = new THREE.Vector3(), eye = new THREE.Vector3(), look = new THREE.Vector3(), up = new THREE.Vector3(), pos = new THREE.Vector3();
+  const Y = new THREE.Vector3(0, 1, 0);
+  // eyes down the slope: ~33° on the flat, more on steep ground (riders look down the fall line), so
+  // the board's nose and the front boot stay at the bottom of the view
+  const PITCH = -0.58, PITCH_SLOPE = 0.6;
+  function update(s, dt, rider, snap = false) {
+    const v = s.velocity, vh = Math.hypot(v.x, v.z);
+    const hx = Math.sin(s.heading), hz = -Math.cos(s.heading);
+    const t = Math.min(1, vh / 3);
+    dir.set(hx * (1 - t) + (vh > 1e-6 ? v.x / vh : 0) * t, 0, hz * (1 - t) + (vh > 1e-6 ? v.z / vh : 0) * t).normalize();
+    // the view turns with a spin (clockwise from above = heading grows), and back to the line after landing
+    const yaw = rider.view?.viewYaw || 0;
+    if (yaw) dir.applyAxisAngle(Y, -yaw);
+    rider.eyePosition(eye, dir);
+    if (snap) stab.reset(eye);
+    const st = stab.update(eye, s.edgeAngle || 0, snap ? 0 : dt);
+    pos.set(st.x, st.y, st.z);
+    const n = s.normal, slope = Math.atan2(n.x * dir.x + n.z * dir.z, n.y); // + = downhill ahead (the normal leans downhill)
+    const pitch = PITCH - PITCH_SLOPE * Math.max(0, slope);
+    look.set(dir.x * Math.cos(pitch), Math.sin(pitch), dir.z * Math.cos(pitch));
+    // horizon: roll about the view direction (+ lean = toeside = to the right of the nose)
+    up.set(0, 1, 0).applyAxisAngle(dir, st.roll);
+    // a flip: the whole view goes round with the body (and eases back upright after the landing, as the body does)
+    rider.flipView?.(pos, look, up);
+    rider.clearOfBody(pos); // after the smoothing: its lag must not carry the eyes into the body
+    camera.position.copy(pos);
+    camera.up.copy(up);
+    camera.lookAt(look.add(pos));
+  }
+  return { update };
+}
+
+// Chase camera: behind and above the rider, looking along the travel direction and
+// partly down the fall line. Smoothed; never goes below the snow.
+// A drone just behind (your call 2026-11-27: on the phone the rider was too small): 4 m back, 2 m up,
+// looking a little down past the rider, who fills about a third of the view's height (was 7.5 m back,
+// 3.2 m up, looking 6 m ahead: about a fifth). The trace shows in the snow between the camera and the rider.
+export const CHASE = { back: 4, up: 2, ahead: 4, lookUp: 0.5, clear: 1.2 };
+export function createChaseCam(camera, heightAt, o = CHASE) {
+  const pos = new THREE.Vector3(), look = new THREE.Vector3();
+  const tp = new THREE.Vector3(), tl = new THREE.Vector3(), d = new THREE.Vector3(), fl = new THREE.Vector3();
+
+  function travelDir(s) {
+    const v = s.velocity, vh = Math.hypot(v.x, v.z);
+    const hx = Math.sin(s.heading), hz = -Math.cos(s.heading);
+    const t = Math.min(1, vh / 3); // slow: follow the nose; moving: follow the travel direction
+    d.set(hx * (1 - t) + (vh > 1e-6 ? v.x / vh : 0) * t, 0, hz * (1 - t) + (vh > 1e-6 ? v.z / vh : 0) * t);
+    const n = s.normal, f = Math.hypot(n.x, n.z);
+    if (f > 0.02) d.add(fl.set(n.x / f, 0, n.z / f).multiplyScalar(0.5));
+    return d.normalize();
+  }
+  function target(s) {
+    const p = s.position, dir = travelDir(s);
+    tp.set(p.x - dir.x * o.back, p.y + o.up, p.z - dir.z * o.back);
+    tp.y = Math.max(tp.y, heightAt(tp.x, tp.z) + o.clear + 0.3);
+    tl.set(p.x + dir.x * o.ahead, p.y + o.lookUp, p.z + dir.z * o.ahead);
+  }
+  function update(s, dt, snap = false) {
+    target(s);
+    if (snap) { pos.copy(tp); look.copy(tl); }
+    else {
+      pos.lerp(tp, 1 - Math.exp(-dt * 4));
+      look.lerp(tl, 1 - Math.exp(-dt * 8));
+    }
+    pos.y = Math.max(pos.y, heightAt(pos.x, pos.z) + o.clear);
+    camera.position.copy(pos);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(look);
+  }
+  return { update };
+}

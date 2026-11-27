@@ -1,0 +1,143 @@
+{
+  "format": 4,
+  "id": "lamolina",
+  "name": "La Molina",
+  "origin": {
+    "lat": 42.3256,
+    "lon": 1.9071
+  },
+  "timezone": "Europe/Madrid",
+  "terrain": {
+    "near": {
+      "file": "terrain/near.u16",
+      "width": 938,
+      "height": 676,
+      "resolution_m": 5,
+      "bounds": {
+        "xmin": -2350,
+        "xmax": 2340,
+        "zmin": -1695,
+        "zmax": 1685
+      },
+      "elevation": {
+        "min": 1537.11,
+        "max": 2536.12
+      }
+    },
+    "far": {
+      "file": "terrain/far.u16",
+      "width": 800,
+      "height": 800,
+      "resolution_m": 25,
+      "bounds": {
+        "xmin": -10000,
+        "xmax": 10000,
+        "zmin": -10000,
+        "zmax": 10000
+      },
+      "elevation": {
+        "min": 723.32,
+        "max": 2534.88
+      }
+    }
+  },
+  "masks": {
+    "file": "masks/near.png",
+    "grid": "near",
+    "channels": {
+      "r": "piste",
+      "g": "forest",
+      "b": "rock"
+    }
+  },
+  "pistes": "pistes.json",
+  "lifts": "lifts.json",
+  "run": {
+    "name": "Comabella",
+    "osm_way": 206147778,
+    "difficulty": "intermediate",
+    "start": {
+      "x": -705.9,
+      "z": 644.2,
+      "heading_deg": 74.2
+    },
+    "finish": {
+      "x": 1145.4,
+      "z": 982.1,
+      "radius_m": 40
+    }
+  },
+  "runs": [
+    {
+      "name": "Comabella",
+      "osm_way": 206147778,
+      "difficulty": "intermediate",
+      "start": {
+        "x": -705.9,
+        "z": 644.2,
+        "heading_deg": 74.2
+      },
+      "finish": {
+        "x": 1145.4,
+        "z": 982.1,
+        "radius_m": 40
+      }
+    },
+    {
+      "name": "Barcelona",
+      "osm_way": 1482300559,
+      "difficulty": "advanced",
+      "start": {
+        "x": -581.4,
+        "z": 681.1,
+        "heading_deg": 119.4
+      },
+      "finish": {
+        "x": 1196.5,
+        "z": -116.4,
+        "radius_m": 40
+      }
+    },
+    {
+      "name": "Olímpica",
+      "osm_way": 312370637,
+      "difficulty": "intermediate",
+      "start": {
+        "x": 479.4,
+        "z": -554.0,
+        "heading_deg": 171.5
+      },
+      "finish": {
+        "x": 1612.8,
+        "z": -184.7,
+        "radius_m": 40
+      }
+    },
+    {
+      "name": "Isards",
+      "osm_way": 312392232,
+      "difficulty": "intermediate",
+      "start": {
+        "x": -1001.2,
+        "z": 473.0,
+        "heading_deg": 334.3
+      },
+      "finish": {
+        "x": -1555.7,
+        "z": -988.6,
+        "radius_m": 40
+      }
+    }
+  ],
+  "attribution": [
+    "Terrain: © Instituto Geográfico Nacional (CNIG), CC BY 4.0",
+    "Pistes and lifts: © OpenStreetMap contributors, ODbL",
+    "Terrain outside Spain: Copernicus DEM GLO-30, © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA"
+  ],
+  "home": {
+    "osm_way": 206147778,
+    "from_m": 1380,
+    "length_m": 220,
+    "camera_side": "right"
+  }
+}

@@ -1,0 +1,679 @@
+// Snowboard physics. Pure JS, no imports: runs in Node tests and in the browser.
+//
+// Frame (resorts/FORMAT.md): x = east, y = up, z = south, metres. North is -z.
+// heading: radians, 0 = north (-z), clockwise seen from above (pi/2 = east).
+// Board nose direction in xz: (sin h, 0, -cos h).
+// edgeAngle: radians, signed. + = toeside, - = heelside. Regular stance is assumed:
+// the toes point to the right of the nose, so a toeside edge turns the board right
+// (clockwise, heading increases) and a heelside edge turns it left.
+//
+// Model in one paragraph: the rider is a point mass on the snow surface. Gravity,
+// air drag and snow friction act on it. The board has a nose direction; velocity is
+// split into an along-board part (base friction, small) and a lateral part (edge grip,
+// large when edged and barely slipping, sliding friction once the edge lets go).
+// Turning comes from three sources: (1) carving: an engaged edge bends the board onto
+// an arc of radius R_sidecut * cos(edge), and board and velocity rotate together along
+// it (no energy lost except a little edge drag); (2) pivot: at walking speed the rider
+// twists the board directly; (3) brake: the rider throws the board across the direction
+// of travel and sets the uphill edge, so the lateral friction scrubs speed. Anything
+// that rotates the board without rotating the velocity creates slip, and slip is skid.
+
+export const DEFAULT_PARAMS = {
+  g: 9.81,               // m/s²
+  mass: 80,              // rider + board, kg
+  rhoAir: 1.0,           // kg/m³, air density at ~2,300 m
+  cdaStand: 0.7,         // m², upright rider, arms out. Gives ~75 km/h on a 25% slope.
+  cdaCrouch: 0.45,       // m², tucked. Faster, as it should be.
+
+  muBase: 0.05,          // waxed base on groomed snow, along the board
+  muGround: 0.12,        // extra along-board drag on bare ground (dry grass, earth): a base dragging on dirt
+  muRock: 0.18,          // extra on rock: more still; on a 25% slope you still move, slowly
+  muSoft: 0.035,         // extra in soft snow, per unit of softness (off-piste, deep powder, fresh snow)
+  // knee-deep snow (surface.deep 0..1): the board floats and surfs. It bends into tighter arcs with
+  // less edge, can be swung round at speed, the snow holds it sideways (you go where it points, skids
+  // stay smooth), and the snow it ploughs through slows you more the faster you go
+  deepSidecut: 0.5,      // x sidecut radius: tighter arcs...
+  deepMinRadius: 4.5,    // m, ...but not tighter than this (a full-stick turn would spin you uphill)
+  deepEngageHiDeg: 12,   // fully engaged at this edge angle (25 on firm snow)
+  deepSlipHoldDeg: 18,   // the edge keeps its hold to larger slip angles (8 on firm snow)
+  deepFlatLateral: 0.9,  // a flat board pushed sideways ploughs snow: velocity follows the board
+  deepPivotRate: 1.2,    // rad/s, the board can be swung round...
+  deepPivotFadeSpeed: 9, // m/s, ...at riding speed too, not only at walking pace
+  deepRealignRate: 6,    // rad/s, skids straighten out quickly
+  deepPlow: 0.008,       // 1/m, speed-squared drag of the snow: ~40 km/h on a 25% slope
+  muCarve: 0.02,         // extra along-board drag while the edge is engaged (edge cutting snow)
+  muFlatLateral: 0.12,   // board flat, pushed sideways: edges plough a little
+  muSkid: 0.7,           // board sliding sideways on a set edge (hockey stop ~0.7 g)
+  gripMax: 2.0,          // lateral hold of a fully engaged, non-slipping edge, in multiples of normal load
+  slipHoldDeg: 8,        // slip angle where the edge starts losing hold; fully skidding at 3x this
+
+  sidecutRadius: 7.5,    // m, typical all-mountain board (156 cm)
+  maxEdgeDeg: 60,        // full stick = 60° edge angle
+  edgeEngageLoDeg: 2,    // below this the board is effectively flat
+  edgeEngageHiDeg: 25,   // above this the edge is fully engaged and the board fully decambered
+  edgeTau: 0.1,          // s, edge angle follows its target with this lag...
+  edgeRateMax: 4.0,      // rad/s, ...and never faster than this (no instant edge flips)
+
+  pivotRate: 1.6,        // rad/s, direct board twist at walking speed
+  pivotFadeSpeed: 2.5,   // m/s, above this speed twisting does nothing; you must carve
+  brakePivotRate: 6.0,   // rad/s, how fast the board is thrown across when braking
+  brakeMinAngleDeg: 30,  // a light brake turns the board this far across the travel direction...
+  brakeFullAt: 0.75,     // ...and brake >= this throws it fully across (90°). Analog trigger = scrub speed.
+  realignRate: 3.0,      // rad/s, after a skid the rider steers the board back onto its travel line
+  brakeEdgeDeg: 35,      // edge angle used to skid when braking
+
+  // tricks in the air: the edge input spins, flip (+ forward) flips over the axis across the travel.
+  // Input winds a rotation up (the other way slows it). Let go, it carries on and the rider spots the landing:
+  // it settles on the nearest way down it was heading for (a spin every half turn, a flip every full turn).
+  // Commit too late and the air runs out first. Anything held from before the take-off doesn't count until
+  // pressed again in the air, so a carve held over a bump doesn't spin you.
+  spinMax: 9.0,          // rad/s (~515°/s): a 360 in ~0.75 s (fits a full ollie's air)
+  spinAccel: 36,         // rad/s², winding a spin up (or down, with the other arrow)
+  flipMax: 8.25,         // rad/s (~470°/s): a flip in ~0.8 s
+  flipAccel: 30,         // rad/s²
+  spotCommit: 2,         // rad/s, let go faster than this and the rotation goes on to the next landing ahead
+  spotSettle: 1.5,       // rad/s, slower: it may still turn this fast to settle on the nearest
+  spotFreq: 7,           // rad/s, how briskly it settles there (critically damped, ~0.6 s)...
+  spotAccel: 40,         // rad/s², ...and no harder than this
+  // landing, measured from the neutral pose (the rider meets the slope with the legs): how far over (flip,
+  // cork) and how crossed (board against travel, forward or switch alike)
+  // (never a fall: a bad landing skids, the board crossed to the travel, and costs speed)
+  landTiltCleanDeg: 35, landTiltBadDeg: 70,
+  landCrossCleanDeg: 30, landCrossBadDeg: 60,
+  sketchyLoss: 0.15,     // share of the speed lost landing sketchy (past clean)...
+  badLoss: 0.35,         // ...and landing bad (past the 'bad' angles)
+
+  // snowplough (skis only, skis.js): below this speed the brake is a wedge instead of a skid. 0 = never (board)
+  ploughSpeed: 0,        // m/s; blends into the skid brake between 0.7x and 1.3x this
+  muPlough: 0.4,         // wedge drag at full brake, in multiples of normal load: stops you on a 25% slope
+  ploughTurnRate: 0.9,   // rad/s, steering in the wedge (weight one ski) from the edge input
+  ploughRate: 4,         // 1/s, how fast the tips come together / open (state.plough, for the posture)
+
+  pushImpulse: 0.85,     // m/s added along the board per push (back foot out of the binding, skating)
+  pushPeriod: 0.8,       // s between pushes while push is held
+  pushFadeLo: 1.4,       // m/s, pushes start losing effect above this speed...
+  pushMaxSpeed: 2.6,     // m/s (~9 km/h), ...and do nothing above this: skating is never a boost on a slope
+
+  ollieSpeed: 2.6,       // m/s added along the normal: a tap, ~35 cm hop
+  ollieLoadBonus: 2.5,   // extra m/s fully loaded (jump held, or crouched): ~1.5 m, ~1.2 s of air (bigger
+                         // than a real ollie, your call: room for a flip or a 360 anywhere on the piste)
+  ollieLoadTime: 0.5,    // s of holding jump to load it fully
+  // help with timing a pop at a lip (0 = none; JUMP_PARAMS, the game's, turns them on):
+  lipBuffer: 0,          // s: let go up to this long before a lip and the pop waits for the lip
+  coyoteTime: 0,         // s: let go up to this long after riding off a lip and it still pops
+  takeoffProbe: 2.5,     // m, half-length over which terrain curvature is measured (>= half a 5 m cell)
+  takeoffAccel: 1.0,     // multiples of g: leave the ground when following it needs more downward pull
+  maxSnap: 0.3,          // m, never pull the board down more than this in one substep
+
+  maxSubstep: 1 / 120,   // s
+  maxFrameDt: 0.25,      // s, longer frames (tab switch) are clamped
+};
+
+// The game's jump (?jump=0 keeps the old one): a pop let go a little before or after a lip still goes off it
+// (from the next build; its hang time and harder pop off a lip are left out: the air stays as tuned for tricks)
+export const JUMP_PARAMS = { lipBuffer: 0.15, coyoteTime: 0.15 };
+
+// ---------- tiny vector helpers (plain {x,y,z} objects) ----------
+const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z });
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const cross = (a, b) => v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+const len = (a) => Math.sqrt(dot(a, a));
+const scale = (a, s) => v3(a.x * s, a.y * s, a.z * s);
+const add = (a, b) => v3(a.x + b.x, a.y + b.y, a.z + b.z);
+const sub = (a, b) => v3(a.x - b.x, a.y - b.y, a.z - b.z);
+function norm(a, fallback = v3(0, 1, 0)) {
+  const l = len(a);
+  return l > 1e-9 ? scale(a, 1 / l) : { ...fallback };
+}
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+function smoothstep(lo, hi, x) {
+  const t = clamp((x - lo) / (hi - lo), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const isNum = Number.isFinite;
+
+// Coulomb friction on one velocity component: remove up to dv, never reverse it.
+// This is also what makes the rider sit perfectly still when friction wins (no jitter).
+function coulomb(v, dv) {
+  return Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
+}
+
+const headingOf = (x, z) => Math.atan2(x, -z);
+// v rotated by angle about the unit axis a (right-handed; Rodrigues)
+function rotate(v, a, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle), k = dot(a, v) * (1 - c), w = cross(a, v);
+  return v3(v.x * c + w.x * s + a.x * k, v.y * c + w.y * s + a.y * k, v.z * c + w.z * s + a.z * k);
+}
+// what's left of an input held from before the take-off: it shrinks as the input is let go, and is gone once
+// it is (or once it goes the other way); input - latch is what counts in the air
+const unlatch = (x, x0) => (Math.sign(x) === Math.sign(x0) ? Math.sign(x0) * Math.min(Math.abs(x0), Math.abs(x)) : 0);
+// wind a rotation rate up with the input
+const wind = (rate, input, accel, max, dt) => clamp(rate + accel * input * dt, -max, max);
+
+// surfaceAt (optional): (x, z) -> { ground, rock, soft, deep } 0..1 cover of bare ground / rock (surface.js),
+//   how soft the snow is (conditions.js softness; adds drag) and how knee-deep (floats, surfs, ploughs)
+export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
+  if (!terrain || typeof terrain.heightAt !== 'function' || typeof terrain.normalAt !== 'function') {
+    throw new Error('createBoard: terrain must provide heightAt(x, z) and normalAt(x, z)');
+  }
+  const P = { ...DEFAULT_PARAMS, ...(params || {}) };
+  const DEG = Math.PI / 180;
+
+  const state = {
+    position: v3(),
+    velocity: v3(),
+    heading: 0,
+    edgeAngle: 0,
+    airborne: false,
+    speed: 0,
+    // extras for rendering / debugging (not part of the core contract)
+    normal: v3(0, 1, 0),
+    slip: 0,       // rad, angle between board axis and travel direction
+    crouch: 0,
+    jumpLoad: 0,   // 0..1 while jump is held (the rider sinks into it); the ollie pops on release
+    pushing: false, // push held and allowed (on the snow, not braking): for rider animation
+    surface: { ground: 0, rock: 0, soft: 0, deep: 0 }, // what's under the board (surfaceAt), 0 in the air
+    plough: 0,     // 0..1 how far into a snowplough (skis only; always 0 on the board)
+    airTime: 0,    // s since leaving the snow (0 on it)
+    pops: 0,       // counts ollies (so the rider and sound can react once to each)
+    lipPop: false, // the last ollie came off a lip (timed, or helped by lipBuffer / coyoteTime)
+    // tricks. In the air the body is the heading's pose turned by `flip` about `flipAxis` (horizontal, across
+    // the travel at take-off; + = forward), so a spin turns about the body's own up axis (a cork when flipped)
+    flip: 0,                 // rad, 0 on the snow
+    flipAxis: v3(1, 0, 0),
+    spinRate: 0, flipRate: 0, // rad/s, + spin = clockwise from above (heading grows), + flip = forward
+    bodyUp: v3(0, 1, 0), bodyNose: v3(0, 0, -1), // the body's axes in the world (for drawing)
+    trick: null,             // in the air: { spin, flip (rad, signed), air (s) }
+    lastTrick: null,         // the last one landed: the same, plus landing: 'clean' | 'sketchy' | 'bad'
+  };
+
+  let brakeSide = 0;     // +1 / -1 while a brake is in progress, so it never flips mid-stop
+  let jumpPrev = false;
+  let pushTimer = 0;     // s until the next push while push is held; 0 = push on the next step
+  let lastGood = null;
+  let latchEdge = 0, latchFlip = 0; // inputs held since the take-off
+  let crossTakeoff = 0;  // rad, how crossed the board already was leaving the snow
+  let prevEs = 0, prevEf = 0; // last substep's spin / flip input in the air (to tell holding from letting go)
+  let pendingPop = null; // { load, t }: let go just before a lip, the pop waits for it
+  let poppedThisAir = false;
+  let groundNormal = v3(0, 1, 0); // the snow's normal when the board last left it
+
+  function clearTrick() {
+    state.flip = 0; state.spinRate = 0; state.flipRate = 0; state.trick = null;
+  }
+
+  // leaving the snow: tricks start from here, and anything already held is latched
+  function startAir(inp) {
+    const v = state.velocity, vh = Math.hypot(v.x, v.z);
+    const dx = vh > 0.5 ? v.x / vh : Math.sin(state.heading), dz = vh > 0.5 ? v.z / vh : -Math.cos(state.heading);
+    state.flipAxis = norm(v3(dz, 0, -dx)); // up × travel: turning by + dips the travel direction (forward)
+    clearTrick();
+    state.trick = { spin: 0, flip: 0, air: 0 };
+    latchEdge = inp.edge; latchFlip = inp.flip; prevEs = 0; prevEf = 0;
+    crossTakeoff = crossedAngle(v, state.normal);
+  }
+
+  // let go of a rotation: it carries on and settles on the nearest way to land (every `period` rad) from where
+  // it was heading
+  // it was heading: a committed rotation goes on to the next one ahead (never speeding up to get there, so it
+  // can run out of air), a tap goes back to the nearest
+  function spot(angle, rate, period, dt) {
+    const x = angle / period, dir = Math.abs(rate) > P.spotCommit ? Math.sign(rate) : 0;
+    const target = (dir > 0 ? Math.ceil(x - 0.05) : dir < 0 ? Math.floor(x + 0.05) : Math.round(x)) * period;
+    const k = P.spotFreq;
+    const acc = clamp(k * k * (target - angle) - 2 * k * rate, -P.spotAccel, P.spotAccel);
+    const lim = Math.max(Math.abs(rate), P.spotSettle);
+    return clamp(rate + acc * dt, -lim, lim);
+  }
+
+  function airTricks(dt, inp) {
+    latchEdge = unlatch(inp.edge, latchEdge);
+    latchFlip = unlatch(inp.flip, latchFlip);
+    const t = state.trick;
+    const es = inp.edge - latchEdge, ef = inp.flip - latchFlip;
+    // held = pressed and not being let go (keys and sticks ease out: easing out is letting go)
+    const holdS = Math.abs(es) > 0.02 && Math.abs(es) >= Math.abs(prevEs) - 1e-9;
+    const holdF = Math.abs(ef) > 0.02 && Math.abs(ef) >= Math.abs(prevEf) - 1e-9;
+    prevEs = es; prevEf = ef;
+    state.spinRate = holdS ? wind(state.spinRate, es, P.spinAccel, P.spinMax, dt) : spot(t.spin, state.spinRate, Math.PI, dt);
+    state.flipRate = holdF ? wind(state.flipRate, ef, P.flipAccel, P.flipMax, dt) : spot(state.flip, state.flipRate, 2 * Math.PI, dt);
+    state.heading = wrapAngle(state.heading + state.spinRate * dt);
+    state.flip += state.flipRate * dt;
+    t.spin += state.spinRate * dt;
+    t.flip = state.flip;
+    t.air += dt;
+  }
+
+  // touching down after a trick: how far over and how crossed, against the neutral pose
+  // the board's line against the travel on the surface, 0..90° (forward and switch alike)
+  function crossedAngle(v, n) {
+    const { f } = boardAxes(state.heading, n);
+    const vt = sub(v, scale(n, dot(v, n))), vtl = len(vt);
+    return vtl > 0.5 ? Math.acos(clamp(Math.abs(dot(f, vt)) / vtl, 0, 1)) : 0;
+  }
+
+  function landing(v, n) {
+    const up = rotate(v3(0, 1, 0), state.flipAxis, state.flip);
+    const tilt = Math.acos(clamp(up.y, -1, 1));
+    // only what the air added: a board already skidding sideways off a bump lands skidding, as before
+    const crossed = Math.max(0, crossedAngle(v, n) - crossTakeoff);
+    if (tilt > P.landTiltBadDeg * DEG || crossed > P.landCrossBadDeg * DEG) return 'bad';
+    if (tilt > P.landTiltCleanDeg * DEG || crossed > P.landCrossCleanDeg * DEG) return 'sketchy';
+    return 'clean';
+  }
+
+  function surfaceNormal(x, z) {
+    const n = terrain.normalAt(x, z);
+    let out = norm(v3(n.x, n.y, n.z));
+    if (!(out.y > 0.05)) out = norm(v3(out.x, 0.05, out.z)); // never treat a wall as a floor upside down
+    return out;
+  }
+
+  // Board axes on the surface: f = nose, r = right of nose (toe side for regular).
+  function boardAxes(h, n) {
+    const d = v3(Math.sin(h), 0, -Math.cos(h));
+    const f = norm(sub(d, scale(n, dot(d, n))), d);
+    const r = norm(cross(f, n), v3(Math.cos(h), 0, Math.sin(h)));
+    return { f, r };
+  }
+
+  function reset(s = start) {
+    const sx = s?.x ?? 0, sz = s?.z ?? 0;
+    state.position.x = sx;
+    state.position.z = sz;
+    state.position.y = terrain.heightAt(sx, sz);
+    state.velocity.x = state.velocity.y = state.velocity.z = 0;
+    state.heading = ((s?.heading_deg ?? 0) * DEG);
+    state.edgeAngle = 0;
+    state.airborne = false;
+    state.speed = 0;
+    state.slip = 0;
+    state.crouch = 0;
+    state.jumpLoad = 0;
+    state.pushing = false;
+    state.plough = 0;
+    state.airTime = 0;
+    pendingPop = null; poppedThisAir = false;
+    state.normal = surfaceNormal(sx, sz);
+    clearTrick();
+    state.lastTrick = null;
+    brakeSide = 0;
+    jumpPrev = false;
+    pushTimer = 0;
+    lastGood = snapshot();
+  }
+
+  function snapshot() {
+    return {
+      position: { ...state.position }, normal: { ...state.normal },
+      heading: state.heading, edgeAngle: state.edgeAngle, airborne: state.airborne,
+    };
+  }
+  function restore(s) {
+    Object.assign(state.position, s.position);
+    state.velocity.x = state.velocity.y = state.velocity.z = 0;
+    state.normal = { ...s.normal };
+    state.heading = s.heading;
+    state.edgeAngle = s.edgeAngle;
+    state.airborne = s.airborne;
+    state.speed = 0;
+    state.slip = 0;
+    clearTrick();
+    brakeSide = 0;
+  }
+
+  // Edge angle follows its target with a first-order lag and a rate limit:
+  // the rider has to roll the board through flat to change edges.
+  function updateEdge(target, dt) {
+    const rate = clamp((target - state.edgeAngle) / P.edgeTau, -P.edgeRateMax, P.edgeRateMax);
+    state.edgeAngle += rate * dt;
+  }
+
+  function dragDivisor(speed, dt) {
+    // F = ½ ρ CdA v², applied implicitly (v /= 1 + k|v|dt) so it can never overshoot.
+    const cda = lerp(P.cdaStand, P.cdaCrouch, state.crouch);
+    const k = (0.5 * P.rhoAir * cda) / P.mass;
+    return 1 + k * speed * dt;
+  }
+
+  function airStep(dt, inp) {
+    const p = state.position, v = state.velocity;
+    state.plough = Math.max(0, state.plough - P.ploughRate * dt);
+    state.surface.ground = state.surface.rock = state.surface.soft = state.surface.deep = 0;
+    updateEdge(inp.edge * P.maxEdgeDeg * DEG, dt);
+    if (state.trick) airTricks(dt, inp);
+
+    v.y -= P.g * dt;
+    const d = dragDivisor(len(v), dt);
+    v.x /= d; v.y /= d; v.z /= d;
+    p.x += v.x * dt; p.y += v.y * dt; p.z += v.z * dt;
+
+    const ground = terrain.heightAt(p.x, p.z);
+    if (p.y <= ground) {
+      // Landing: the board is pressed onto the surface, the normal component of the
+      // velocity is absorbed by the legs (inelastic). If the board lands crossed to the
+      // velocity, the lateral friction turns that into a skid on the next steps.
+      p.y = ground;
+      const n = surfaceNormal(p.x, p.z);
+      const vn = dot(v, n);
+      if (vn < 0) { v.x -= vn * n.x; v.y -= vn * n.y; v.z -= vn * n.z; }
+      state.normal = n;
+      state.airborne = false;
+      if (state.trick) {
+        // a trick (or just an air) lands clean, sketchy or bad: both skid on (the board lands as it is, crossed
+        // or not) and cost speed; never a fall
+        const how = landing(v, n);
+        const keep = how === 'bad' ? 1 - P.badLoss : how === 'sketchy' ? 1 - P.sketchyLoss : 1;
+        v.x *= keep; v.y *= keep; v.z *= keep;
+        state.lastTrick = { ...state.trick, landing: how };
+        clearTrick();
+      }
+    }
+  }
+
+  function groundStep(dt, inp) {
+    const p = state.position;
+    let v = state.velocity;
+    const n = surfaceNormal(p.x, p.z);
+    state.normal = n;
+    const gN = P.g * n.y; // normal load per unit mass (gravity's normal component)
+
+    // keep velocity on the tangent plane
+    v = sub(v, scale(n, dot(v, n)));
+    let { f, r } = boardAxes(state.heading, n);
+    let vf = dot(v, f), vr = dot(v, r);
+    const speed = len(v);
+    const brakeIn = clamp(inp.brake, 0, 1);
+    // skis: slow, the brake is a snowplough (wedge drag, skis still pointing along the travel); faster, the
+    // same skid as the board (a hockey stop). The board never ploughs (ploughSpeed 0).
+    const ploughShare = P.ploughSpeed > 0 && brakeIn > 0.05
+      ? 1 - smoothstep(0.7 * P.ploughSpeed, 1.3 * P.ploughSpeed, speed) : 0;
+    const plough = brakeIn * ploughShare;
+    const brake = brakeIn - plough;
+    if (P.ploughSpeed > 0) state.plough += clamp(plough - state.plough, -P.ploughRate * dt, P.ploughRate * dt);
+
+    // --- edge target (input, or the uphill edge when braking) ---
+    if (brake > 0.05) {
+      if (brakeSide === 0) {
+        if (Math.abs(inp.edge) > 0.2) brakeSide = Math.sign(inp.edge);
+        else if (Math.abs(vr) > 0.05) brakeSide = vr < 0 ? 1 : -1; // nose already right of travel -> keep going right
+        else brakeSide = state.edgeAngle >= 0 ? 1 : -1;
+      }
+    } else {
+      brakeSide = 0;
+    }
+    // in the wedge you stand tall on both inside edges: little lean whatever the input (skis only)
+    const targetEdge = lerp(inp.edge * P.maxEdgeDeg * (1 - 0.7 * plough), brakeSide * P.brakeEdgeDeg, brake) * DEG;
+    updateEdge(targetEdge, dt);
+    const edgeAbs = Math.abs(state.edgeAngle);
+
+    // --- how much the edge actually bites ---
+    // engage: 0 with a flat board, 1 when the board is tilted enough to bend onto its sidecut.
+    // Hold is lost as the slip angle grows: an edge that is already sliding sideways cannot carve.
+    const deep = state.surface.deep || 0; // last substep's (set with the friction below)
+    const engage = smoothstep(P.edgeEngageLoDeg * DEG, lerp(P.edgeEngageHiDeg, P.deepEngageHiDeg, deep) * DEG, edgeAbs);
+    const slipHold = lerp(P.slipHoldDeg, P.deepSlipHoldDeg, deep) * DEG;
+    const slip0 = Math.atan2(Math.abs(vr), Math.abs(vf));
+    const engageEff = engage * (1 - smoothstep(slipHold, 3 * slipHold, slip0));
+    const muFlat = lerp(P.muFlatLateral, P.deepFlatLateral, deep);
+    const muPeak = lerp(muFlat, P.gripMax, engage);
+
+    // --- carving: the board rides its own arc ---
+    // Geometry: an edged, fully decambered board draws an arc of R = R_sidecut * cos(edge).
+    // Balance: the rider can only sustain a lateral acceleration of about g * tan(edge)
+    // (inclination matching edge angle). At high speed that is the limit, so the turn
+    // gets wider instead of the board washing out: R = v² / (g tan(edge)).
+    let omegaCarve = 0, omegaVel = 0;
+    if (Math.abs(vf) > 0.05 && edgeAbs > 1e-4) {
+      const rFirm = P.sidecutRadius * Math.cos(edgeAbs);
+      const rGeo = lerp(rFirm, Math.max(P.deepMinRadius, rFirm * P.deepSidecut), deep);
+      const wGeo = engageEff * Math.abs(vf) / rGeo;
+      const wBal = (P.g * Math.tan(Math.min(edgeAbs, 85 * DEG))) / Math.abs(vf);
+      omegaCarve = Math.sign(state.edgeAngle) * Math.sign(vf) * Math.min(wGeo, wBal);
+      // The edge has to supply the centripetal force; if it cannot, the velocity
+      // turns less than the board and the difference shows up as slip (skid).
+      const aC = speed * Math.abs(omegaCarve);
+      const cap = muPeak * gN;
+      omegaVel = aC > cap && aC > 0 ? omegaCarve * (cap / aC) : omegaCarve;
+    }
+
+    // --- pivot: twisting the board, only useful at walking speed ---
+    const pivotFade = 1 - smoothstep(0.5, lerp(P.pivotFadeSpeed, P.deepPivotFadeSpeed, deep), speed);
+    const omegaPivot = inp.edge * lerp(P.pivotRate, P.deepPivotRate, deep) * pivotFade * (1 - brake);
+    // in the wedge: steer by weighting one ski (works at plough speeds, where carving barely turns)
+    const omegaPlough = plough > 0 ? inp.edge * P.ploughTurnRate * plough : 0;
+
+    // --- brake: throw the board across the direction of travel ---
+    let omegaBrake = 0;
+    if (brakeSide !== 0) {
+      let refX, refZ;
+      if (speed > 0.5) { refX = v.x; refZ = v.z; }
+      else { refX = n.x; refZ = n.z; } // stopped: stand across the fall line
+      if (refX * refX + refZ * refZ > 1e-6) {
+        // partial brake = partial skid angle (scrub speed); full brake = board fully across
+        const k = clamp((brake - 0.05) / (P.brakeFullAt - 0.05), 0, 1);
+        const across = (P.brakeMinAngleDeg + (90 - P.brakeMinAngleDeg) * k) * DEG;
+        const target = headingOf(refX, refZ) + brakeSide * across;
+        const delta = wrapAngle(target - state.heading);
+        omegaBrake = Math.sign(delta) * Math.min(Math.abs(delta) / dt, P.brakePivotRate * brake);
+      }
+    }
+
+    // --- realign: once the brake is released, steer the board back onto the travel line ---
+    // Without this a skid never ends (nothing else rotates the board relative to its motion).
+    // Aims at whichever end is closer to the travel direction, so a board that has spun past
+    // 90° continues riding switch instead of swinging all the way round.
+    let omegaRealign = 0;
+    if (brakeSide === 0 && !state.airborne && speed > 0.5) {
+      const slipNow = Math.atan2(Math.abs(vr), Math.abs(vf));
+      if (slipNow > slipHold) {
+        let target = headingOf(v.x, v.z);
+        if (vf < 0) target += Math.PI; // riding switch: align the tail
+        const delta = wrapAngle(target - state.heading);
+        const k = smoothstep(slipHold, 2 * slipHold, slipNow);
+        omegaRealign = Math.sign(delta) * Math.min(Math.abs(delta) / dt, lerp(P.realignRate, P.deepRealignRate, deep) * k);
+      }
+    }
+
+    state.heading = wrapAngle(state.heading + (omegaCarve + omegaPivot + omegaBrake + omegaRealign + omegaPlough) * dt);
+    if (omegaPlough !== 0) {
+      // the wedge steers the travel with it (the skis don't skid round: both edges hold)
+      const a = -omegaPlough * dt, c = Math.cos(a), s = Math.sin(a);
+      v = add(scale(v, c), scale(cross(n, v), s));
+    }
+    if (omegaVel !== 0) {
+      // rotate the velocity about the normal by the carve angle (lossless: a force
+      // perpendicular to motion does no work). Heading is clockwise, so rotate by -angle.
+      const a = -omegaVel * dt;
+      const c = Math.cos(a), s = Math.sin(a);
+      v = add(scale(v, c), scale(cross(n, v), s));
+    }
+
+    // --- gravity along the slope, then air drag ---
+    // tangential gravity = g - (g·n)n, with g = (0, -g, 0)
+    v = add(v, scale(sub(v3(0, -P.g, 0), scale(n, -P.g * n.y)), dt));
+    const d = dragDivisor(len(v), dt);
+    v = scale(v, 1 / d);
+
+    // --- snow friction, split along / across the board ---
+    ({ f, r } = boardAxes(state.heading, n));
+    vf = dot(v, f); vr = dot(v, r);
+    // bare ground or rock under the board: the base drags (rock wins where both)
+    const sf = surfaceAt ? surfaceAt(p.x, p.z) : null;
+    state.surface.ground = sf ? sf.ground * (1 - sf.rock) : 0;
+    state.surface.rock = sf ? sf.rock : 0;
+    const snowy = 1 - Math.max(state.surface.ground, state.surface.rock);
+    state.surface.soft = sf ? (sf.soft ?? 0) * snowy : 0;
+    state.surface.deep = sf ? (sf.deep ?? 0) * snowy : 0;
+    // the snow the board ploughs through: drag growing with speed squared
+    if (state.surface.deep > 0) { const k = 1 / (1 + P.deepPlow * state.surface.deep * Math.hypot(vf, vr) * dt); vf *= k; vr *= k; }
+    const muAlong = P.muBase + P.muCarve * engageEff + P.muPlough * plough + P.muGround * state.surface.ground + P.muRock * state.surface.rock + P.muSoft * state.surface.soft;
+    vf = coulomb(vf, muAlong * gN * dt);
+    const slip1 = Math.atan2(Math.abs(vr), Math.abs(vf));
+    const muSlide = lerp(muFlat, P.muSkid, engage);
+    const muLat = lerp(muPeak, muSlide, smoothstep(slipHold, 3 * slipHold, slip1));
+    vr = coulomb(vr, muLat * gN * dt);
+    v = add(scale(f, vf), scale(r, vr));
+    state.slip = (Math.abs(vf) + Math.abs(vr) > 0.1) ? Math.atan2(Math.abs(vr), Math.abs(vf)) : 0;
+
+    // --- move, then decide: follow the ground or leave it ---
+    const speedBefore = len(v);
+    p.x += v.x * dt; p.y += v.y * dt; p.z += v.z * dt;
+    const ground = terrain.heightAt(p.x, p.z);
+
+    let takeoff = false;
+    const vh = Math.hypot(v.x, v.z);
+    if (p.y > ground && vh > 2) {
+      // To follow a surface with height h(s) along the path at horizontal speed vh,
+      // the board needs vertical acceleration h''·vh². Gravity can pull down at most g.
+      // If the crest is sharper than that, the board leaves the snow. Curvature is
+      // measured over ±takeoffProbe metres so heightmap cell edges don't fake a lip. Ground that is
+      // finer than the heightmap (a park feature) says how close to look instead (terrain.probeAt).
+      const ux = v.x / vh, uz = v.z / vh, L = terrain.probeAt?.(p.x, p.z) ?? P.takeoffProbe;
+      const hA = terrain.heightAt(p.x + ux * L, p.z + uz * L);
+      const hB = terrain.heightAt(p.x - ux * L, p.z - uz * L);
+      const curv = (hA - 2 * ground + hB) / (L * L);
+      if (curv * vh * vh < -P.takeoffAccel * P.g) takeoff = true;
+    }
+    if (p.y - ground > P.maxSnap) takeoff = true;
+
+    if (takeoff) {
+      state.airborne = true;
+    } else {
+      p.y = ground;
+      const n2 = surfaceNormal(p.x, p.z);
+      const vn = dot(v, n2);
+      v = sub(v, scale(n2, vn));
+      // Smooth slope change: keep speed (the normal force does no work). A sharp kink
+      // into a steeper face is an impact: keep only the projected velocity.
+      const after = len(v);
+      if (speedBefore > 1e-6 && after > 1e-6 && Math.abs(vn) < 0.15 * speedBefore) {
+        v = scale(v, speedBefore / after);
+      }
+      state.normal = n2;
+    }
+
+    state.velocity.x = v.x; state.velocity.y = v.y; state.velocity.z = v.z;
+  }
+
+  // Skating: back foot out, kick along the board. Rhythmic impulses that fade out with speed,
+  // so it gets you across a flat or up a gentle rise but adds nothing once you're riding.
+  // Direction: the nose, or the tail when already rolling switch.
+  function push(dt, inp) {
+    state.pushing = inp.push > 0.5 && !state.airborne && inp.brake <= 0.05;
+    if (!state.pushing) { pushTimer = 0; return; }
+    pushTimer -= dt;
+    if (pushTimer > 0) return;
+    pushTimer += P.pushPeriod;
+    if (pushTimer < 0) pushTimer = P.pushPeriod;
+    const n = surfaceNormal(state.position.x, state.position.z);
+    const { f } = boardAxes(state.heading, n);
+    const v = state.velocity;
+    const dir = dot(v, f) < -0.3 ? scale(f, -1) : f;
+    const k = P.pushImpulse * (1 - smoothstep(P.pushFadeLo, P.pushMaxSpeed, dot(v, dir)));
+    v.x += dir.x * k; v.y += dir.y * k; v.z += dir.z * k;
+  }
+
+  function substep(dt, inp) {
+    const was = state.airborne;
+    if (state.airborne) airStep(dt, inp);
+    else groundStep(dt, inp);
+    if (!was && state.airborne) startAir(inp);
+  }
+
+  // Is there a lip within the next `secs` of travel? (the same test that throws the board into the air)
+  function lipAhead(secs) {
+    const p = state.position, v = state.velocity, vh = Math.hypot(v.x, v.z);
+    if (vh < 3) return false;
+    const ux = v.x / vh, uz = v.z / vh;
+    for (let d = vh * 0.03; d <= vh * secs + 1e-9; d += Math.max(0.5, vh * 0.03)) {
+      const x = p.x + ux * d, z = p.z + uz * d, g0 = terrain.heightAt(x, z);
+      const L = terrain.probeAt?.(x, z) ?? P.takeoffProbe; // as the take-off check (finer on park features)
+      const curv = (terrain.heightAt(x + ux * L, z + uz * L) - 2 * g0 + terrain.heightAt(x - ux * L, z - uz * L)) / (L * L);
+      if (curv * vh * vh < -P.takeoffAccel * P.g) return true;
+    }
+    return false;
+  }
+  // the pop: along the snow's normal (off a lip, the normal it left from). From the snow it starts the air (and
+  // its tricks); off a lip the air has already started
+  function ollie(load, lip, inp) {
+    const n = lip ? groundNormal : surfaceNormal(state.position.x, state.position.z);
+    const pop = P.ollieSpeed + P.ollieLoadBonus * load;
+    state.velocity.x += n.x * pop;
+    state.velocity.y += n.y * pop;
+    state.velocity.z += n.z * pop;
+    const fromSnow = !state.airborne;
+    state.airborne = true;
+    state.pops++;
+    state.lipPop = lip;
+    poppedThisAir = true;
+    brakeSide = 0;
+    if (fromSnow) startAir(inp);
+  }
+
+  function step(dt, input = {}) {
+    if (!(dt > 0)) return;
+    dt = Math.min(dt, P.maxFrameDt);
+    const inp = {
+      edge: clamp(isNum(input.edge) ? input.edge : 0, -1, 1),
+      brake: clamp(isNum(input.brake) ? input.brake : 0, 0, 1),
+      crouch: clamp(isNum(input.crouch) ? input.crouch : 0, 0, 1),
+      jump: !!input.jump,
+      push: clamp(isNum(input.push) ? input.push : 0, 0, 1),
+      flip: clamp(isNum(input.flip) ? input.flip : 0, -1, 1), // in the air: + forward flip, - back flip
+    };
+
+    // Ollie: holding jump loads it (the rider sinks), letting go pops along the surface normal. A tap pops
+    // at once with almost no load; a crouch counts as loaded (the two don't add up). Let go in the air: nothing.
+    if (inp.jump) state.jumpLoad = Math.min(1, state.jumpLoad + dt / P.ollieLoadTime);
+    const release = !inp.jump && jumpPrev;
+    const load = Math.max(state.jumpLoad, inp.crouch);
+    if (!inp.jump) state.jumpLoad = 0;
+    state.crouch = Math.max(inp.crouch, 0.8 * state.jumpLoad);
+    if (release && !state.airborne) {
+      // just before a lip: the pop waits for it (lipBuffer), so it adds to the lip's kick instead of hopping early
+      if (P.lipBuffer > 0 && lipAhead(P.lipBuffer)) pendingPop = { load, t: P.lipBuffer };
+      else ollie(load, false, inp);
+    } else if (release && state.airborne && !poppedThisAir && state.airTime <= P.coyoteTime) {
+      ollie(load, true, inp); // just after riding off a lip: still counts
+    }
+    jumpPrev = inp.jump;
+    push(dt, inp);
+
+    const n = Math.max(1, Math.ceil(dt / P.maxSubstep - 1e-9));
+    const h = dt / n;
+    const wasAir = state.airborne;
+    for (let i = 0; i < n; i++) substep(h, inp);
+    if (!wasAir && state.airborne) groundNormal = { ...state.normal };
+    if (pendingPop) {
+      if (state.airborne) { ollie(pendingPop.load, true, inp); pendingPop = null; }
+      else if ((pendingPop.t -= dt) <= 0) { ollie(pendingPop.load, false, inp); pendingPop = null; }
+    }
+    if (state.airborne) state.airTime += dt; else { state.airTime = 0; poppedThisAir = false; }
+
+    const v = state.velocity;
+    state.speed = len(v);
+
+    // the body's axes, for drawing: on the snow the board's, in the air turned by the trick
+    if (state.airborne) {
+      const yaw = v3(Math.sin(state.heading), 0, -Math.cos(state.heading));
+      state.bodyNose = rotate(yaw, state.flipAxis, state.flip);
+      state.bodyUp = rotate(v3(0, 1, 0), state.flipAxis, state.flip);
+    } else {
+      state.bodyNose = boardAxes(state.heading, state.normal).f;
+      state.bodyUp = { ...state.normal };
+    }
+
+    // Safety net: if anything went non-finite (bad terrain sample), go back to the
+    // last good state at rest instead of propagating NaN into the renderer.
+    const ok = [state.position.x, state.position.y, state.position.z, v.x, v.y, v.z,
+      state.heading, state.edgeAngle, state.flip].every(isNum);
+    if (!ok) restore(lastGood);
+    else lastGood = snapshot();
+  }
+
+  reset(start);
+  return { step, state, reset, params: P };
+}
