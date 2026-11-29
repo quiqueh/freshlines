@@ -29,22 +29,40 @@ export async function loadSkinnedSkier(url, look) {
   rebind(rig, hands);
   const grips = [new THREE.Vector3(), new THREE.Vector3()];
   const CURL = 1.65; // rad: fingers round the grip
+  const WRIST = 0.6; // rad: how far a wrist bends off the forearm's line while pushing with the poles
+  const LEGS = [['lUpLeg', 'lLeg', 'lFoot', 0], ['rUpLeg', 'rLeg', 'rFoot', 1]];
+  const REACH = 0.995; // of a leg's length: as far as a boot may be from its hip (never dead straight)
 
   function apply(pose, aimPole = null) {
     rig.begin();
 
     // hips: placed (scaled to this mesh's legs), turned and rolled a little with the upper body
     const hipTarget = new THREE.Vector3(pose.hip.x * legScale, lift(pose.hip.y * legScale + SKI_BODY.ankleY * (1 - legScale)), pose.hip.z * legScale);
-    const delta = hipTarget.sub(wp(B.hips));
-    const parent = B.hips.parent;
-    parent.updateWorldMatrix(true, false);
-    const hw = B.hips.getWorldPosition(new THREE.Vector3()).add(delta.applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(holder.matrixWorld)));
-    B.hips.position.copy(hw.applyMatrix4(new THREE.Matrix4().copy(parent.matrixWorld).invert()));
-    B.hips.updateMatrixWorld(true);
+    // the hips moved by `delta` (in the skier frame), the whole body with them
+    const moveHips = (delta) => {
+      const parent = B.hips.parent;
+      parent.updateWorldMatrix(true, false);
+      const hw = B.hips.getWorldPosition(new THREE.Vector3()).add(delta.applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(holder.matrixWorld)));
+      B.hips.position.copy(hw.applyMatrix4(new THREE.Matrix4().copy(parent.matrixWorld).invert()));
+      B.hips.updateMatrixWorld(true);
+    };
+    moveHips(hipTarget.sub(wp(B.hips)));
     // a skier folds at the hips: the pelvis takes half the forward bend, the spine the rest
     // ...and half the angulation (shoulders back towards level)
     e.set(-0.5 * pose.torsoPitch, 0.3 * pose.torsoYaw, 0.5 * pose.torsoLean, 'YXZ');
     setWorldQuat(B.hips, q.setFromEuler(e).multiply(rest.hips.q.clone()));
+    // both boots within their legs' reach. In the deepest carves the outside boot is further from its hip than
+    // that leg is long (the boots stand as wide as the skis, this mesh's legs are a little short for that): the
+    // leg went straight and the boot hung up to 7 cm over its ski. The hips go towards that boot by what is
+    // missing, before anything else is posed on them (so the arms and the poles come along)
+    for (let pass = 0; pass < 2; pass++) {
+      for (const [up, lo, foot, k] of LEGS) {
+        const f = pose.feet[k], hj = wp(B[up]);
+        const to = new THREE.Vector3(f.x - hj.x, lift(f.y) - hj.y, f.z - hj.z), d = to.length();
+        const reach = REACH * (rest[up].p.distanceTo(rest[lo].p) + rest[lo].p.distanceTo(rest[foot].p));
+        if (d > reach) moveHips(to.multiplyScalar((d - reach) / d));
+      }
+    }
 
     // spine: bend towards the tips, counter-rotation and angulation spread over the chain
     const chain = spineChain.map((_, i) => 'spine' + i);
@@ -80,6 +98,20 @@ export async function loadSkinnedSkier(url, look) {
       const hb = along.clone().addScaledVector(thumb, -along.dot(thumb));
       if (hb.lengthSq() < 1e-6) hb.set(0, 0, -1).addScaledVector(thumb, thumb.z); // forearm along the pole: any
       hb.normalize();
+      // pushing with the poles (pose.wristLoose): the wrist gives. A pole in line with the forearm (the end of
+      // a push) would bend a fist that grips it square a full 90° at the wrist; the hand turns only WRIST rad
+      // off the forearm's line and the pole swings in it for the rest, as it does in a skier's hand
+      const loose = pose.wristLoose || 0;
+      if (loose > 0) {
+        const bend = Math.acos(THREE.MathUtils.clamp(along.dot(hb), -1, 1)), to = bend + (Math.min(bend, WRIST) - bend) * loose;
+        if (to < bend - 1e-4) {
+          const axis = new THREE.Vector3().crossVectors(along, hb);
+          if (axis.lengthSq() > 1e-8) {
+            hb.copy(along).applyAxisAngle(axis.normalize(), to);
+            thumb.addScaledVector(hb, -thumb.dot(hb)).normalize();
+          }
+        }
+      }
       const third = new THREE.Vector3().crossVectors(thumb, hb);   // right-handed, as the rest basis
       const palm = third.clone().multiplyScalar(H.hand);
       const to = new THREE.Matrix4().makeBasis(thumb, hb, third);
@@ -92,7 +124,7 @@ export async function loadSkinnedSkier(url, look) {
     });
 
     // legs: IK to the boots on the skis, knees forward (and in, in a snowplough); boots turned with the skis
-    [['lUpLeg', 'lLeg', 'lFoot', 0], ['rUpLeg', 'rLeg', 'rFoot', 1]].forEach(([up, lo, foot, k]) => {
+    LEGS.forEach(([up, lo, foot, k]) => {
       const f = pose.feet[k];
       const ankle = { x: f.x, y: lift(f.y), z: f.z };
       const knee = solveLeg(wp(B[up]), ankle, rest[up].p.distanceTo(rest[lo].p), rest[lo].p.distanceTo(rest[foot].p), pose.knees[k]);

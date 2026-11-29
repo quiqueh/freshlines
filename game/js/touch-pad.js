@@ -48,7 +48,11 @@ export function createTouchPad() {
   }
 
   function down(id, x, y) {
-    if (x < w * 0.5) { touches.set(id, { kind: 'stick', ax: x, ay: y, x, y }); return; }
+    if (x < w * 0.5) {
+      // one stick: a second finger on this half (the other hand, a palm) is left out, it doesn't take over
+      if (![...touches.values()].some((t) => t.kind === 'stick')) touches.set(id, { kind: 'stick', ax: x, ay: y, x, y });
+      return;
+    }
     let best = null, bestD = Infinity;
     for (const b of buttons) {
       const d = Math.hypot(x - b.x, y - b.y);

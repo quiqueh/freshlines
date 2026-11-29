@@ -77,11 +77,33 @@ export const DEFAULT_PARAMS = {
   spotAccel: 40,         // rad/s², ...and no harder than this
   // landing, measured from the neutral pose (the rider meets the slope with the legs): how far over (flip,
   // cork) and how crossed (board against travel, forward or switch alike)
-  // (never a fall: a bad landing skids, the board crossed to the travel, and costs speed)
+  // (a bad landing skids, the board crossed to the travel, and costs speed; whether it is a fall: `falls`)
   landTiltCleanDeg: 35, landTiltBadDeg: 70,
   landCrossCleanDeg: 30, landCrossBadDeg: 60,
   sketchyLoss: 0.15,     // share of the speed lost landing sketchy (past clean)...
   badLoss: 0.35,         // ...and landing bad (past the 'bad' angles)
+  // when a landing is a fall, the player's level (the game sets it: board.params.falls): 'never' a bad landing
+  // only skids; 'real' every bad landing is a fall; 'rare' only one on the back or the head (the body over
+  // past fallTiltRareDeg). Trees and rocks are the game's business (it calls fall())
+  falls: 'never',
+  fallTiltRareDeg: 110,
+  // a fall (fall()): down in the snow, sliding on where you were going, no steering,
+  // then back on your feet by yourself and riding on from there
+  muFall: 0.8,           // a body sliding on snow
+  fallMin: 2,            // s down at least...
+  fallMax: 4,            // ...and at most (still sliding by then: up anyway)
+  getUpSpeed: 2,         // m/s, slow enough to stand up
+  // going over: the board whips across the slide (a caught edge) and the rider goes over it, flat on the snow;
+  // with speed, on over the head and round again (fallRoll), the board as the axle
+  fallAcrossRate: 12,    // rad/s, the board whipping across
+  fallTipTime: 0.3,      // s to go flat...
+  fallRollTime: 0.65,    // ...plus this for each roll on from there
+  fallRollSpeed: [5, 12], // m/s: faster than the first it rolls once on the way, faster than the second twice
+  fallTurnRate: 2.5,     // rad/s, then, lying flat, the board comes round onto the way it slides (to stand up on)
+  // knocked down against something solid (knockDown(): a tree, a stone, a lift tower): stopped there and
+  // thrown back the way it came with this share of its speed, at most knockBackMax
+  knockBack: 0.15, knockBackMax: 1.5, // m/s
+  blockSlide: 0.6,       // blocked by something solid (block()): this share of the speed into it goes along it instead
 
   // snowplough (skis only, skis.js): below this speed the brake is a wedge instead of a skid. 0 = never (board)
   ploughSpeed: 0,        // m/s; blends into the skid brake between 0.7x and 1.3x this
@@ -178,6 +200,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     plough: 0,     // 0..1 how far into a snowplough (skis only; always 0 on the board)
     airTime: 0,    // s since leaving the snow (0 on it)
     pops: 0,       // counts ollies (so the rider and sound can react once to each)
+    pushes: 0,     // counts skating pushes (so the sound steps as each one lands)
     lipPop: false, // the last ollie came off a lip (timed, or helped by lipBuffer / coyoteTime)
     // tricks. In the air the body is the heading's pose turned by `flip` about `flipAxis` (horizontal, across
     // the travel at take-off; + = forward), so a spin turns about the body's own up axis (a cork when flipped)
@@ -186,7 +209,12 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     spinRate: 0, flipRate: 0, // rad/s, + spin = clockwise from above (heading grows), + flip = forward
     bodyUp: v3(0, 1, 0), bodyNose: v3(0, 0, -1), // the body's axes in the world (for drawing)
     trick: null,             // in the air: { spin, flip (rad, signed), air (s) }
-    lastTrick: null,         // the last one landed: the same, plus landing: 'clean' | 'sketchy' | 'bad'
+    lastTrick: null,         // the last one landed: the same, plus landing: 'clean' | 'sketchy' | 'bad' | 'fall'
+    fallen: false,           // down in the snow (fall()), until it gets up by itself
+    fallTime: 0,             // s since the fall
+    falls: 0,                // counts falls (so the rider and sound can react once to each)
+    fallSide: -1,            // which way it goes over: +1 over the toe edge (the skis' right), -1 over the heel edge (left)
+    fallRoll: 0,             // rad, how far over (signed as fallSide): a quarter turn is flat, each full turn more a roll
   };
 
   let brakeSide = 0;     // +1 / -1 while a brake is in progress, so it never flips mid-stop
@@ -194,11 +222,15 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   let pushTimer = 0;     // s until the next push while push is held; 0 = push on the next step
   let lastGood = null;
   let latchEdge = 0, latchFlip = 0; // inputs held since the take-off
+  let moveEdge = 0, moveFlip = 0;   // the way each was moving at the take-off (a key still easing in): -1, 0, 1
+  let lastEdge = 0, lastFlip = 0;   // the step before's inputs
   let crossTakeoff = 0;  // rad, how crossed the board already was leaving the snow
-  let prevEs = 0, prevEf = 0; // last substep's spin / flip input in the air (to tell holding from letting go)
+  let prevEs = 0, prevEf = 0; // the step before's spin / flip input in the air (to tell holding from letting go)
+  let nowEs = 0, nowEf = 0;   // this step's
   let pendingPop = null; // { load, t }: let go just before a lip, the pop waits for it
   let poppedThisAir = false;
   let groundNormal = v3(0, 1, 0); // the snow's normal when the board last left it
+  let rollTo = 0, rollTime = 0;   // this fall: how far over it ends (rad, unsigned), and how long that takes
 
   function clearTrick() {
     state.flip = 0; state.spinRate = 0; state.flipRate = 0; state.trick = null;
@@ -211,7 +243,8 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.flipAxis = norm(v3(dz, 0, -dx)); // up × travel: turning by + dips the travel direction (forward)
     clearTrick();
     state.trick = { spin: 0, flip: 0, air: 0 };
-    latchEdge = inp.edge; latchFlip = inp.flip; prevEs = 0; prevEf = 0;
+    latchEdge = inp.edge; latchFlip = inp.flip; prevEs = prevEf = nowEs = nowEf = 0;
+    moveEdge = Math.sign(inp.edge - lastEdge); moveFlip = Math.sign(inp.flip - lastFlip);
     crossTakeoff = crossedAngle(v, state.normal);
   }
 
@@ -229,14 +262,19 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   }
 
   function airTricks(dt, inp) {
+    // an input still on its way at the take-off (a key pressed a moment before: keys ease in) is that same
+    // press, not a new one in the air: it stays latched for as long as it keeps moving that way
+    if (moveEdge) { if (Math.sign(inp.edge - lastEdge) === moveEdge) latchEdge = inp.edge; else moveEdge = 0; }
+    if (moveFlip) { if (Math.sign(inp.flip - lastFlip) === moveFlip) latchFlip = inp.flip; else moveFlip = 0; }
     latchEdge = unlatch(inp.edge, latchEdge);
     latchFlip = unlatch(inp.flip, latchFlip);
     const t = state.trick;
     const es = inp.edge - latchEdge, ef = inp.flip - latchFlip;
-    // held = pressed and not being let go (keys and sticks ease out: easing out is letting go)
+    // held = pressed and not being let go (keys and sticks ease out: easing out is letting go). Against the
+    // step before, not the substep before: every substep of a step gets the same input, and that isn't holding
     const holdS = Math.abs(es) > 0.02 && Math.abs(es) >= Math.abs(prevEs) - 1e-9;
     const holdF = Math.abs(ef) > 0.02 && Math.abs(ef) >= Math.abs(prevEf) - 1e-9;
-    prevEs = es; prevEf = ef;
+    nowEs = es; nowEf = ef;
     state.spinRate = holdS ? wind(state.spinRate, es, P.spinAccel, P.spinMax, dt) : spot(t.spin, state.spinRate, Math.PI, dt);
     state.flipRate = holdF ? wind(state.flipRate, ef, P.flipAccel, P.flipMax, dt) : spot(state.flip, state.flipRate, 2 * Math.PI, dt);
     state.heading = wrapAngle(state.heading + state.spinRate * dt);
@@ -259,9 +297,9 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     const tilt = Math.acos(clamp(up.y, -1, 1));
     // only what the air added: a board already skidding sideways off a bump lands skidding, as before
     const crossed = Math.max(0, crossedAngle(v, n) - crossTakeoff);
-    if (tilt > P.landTiltBadDeg * DEG || crossed > P.landCrossBadDeg * DEG) return 'bad';
-    if (tilt > P.landTiltCleanDeg * DEG || crossed > P.landCrossCleanDeg * DEG) return 'sketchy';
-    return 'clean';
+    const how = tilt > P.landTiltBadDeg * DEG || crossed > P.landCrossBadDeg * DEG ? 'bad'
+      : tilt > P.landTiltCleanDeg * DEG || crossed > P.landCrossCleanDeg * DEG ? 'sketchy' : 'clean';
+    return { how, tilt };
   }
 
   function surfaceNormal(x, z) {
@@ -269,6 +307,16 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     let out = norm(v3(n.x, n.y, n.z));
     if (!(out.y > 0.05)) out = norm(v3(out.x, 0.05, out.z)); // never treat a wall as a floor upside down
     return out;
+  }
+
+  // what the board is on at (x, z): state.surface
+  function underBoard(x, z) {
+    const sf = surfaceAt ? surfaceAt(x, z) : null;
+    state.surface.ground = sf ? sf.ground * (1 - sf.rock) : 0;
+    state.surface.rock = sf ? sf.rock : 0;
+    const snowy = 1 - Math.max(state.surface.ground, state.surface.rock);
+    state.surface.soft = sf ? (sf.soft ?? 0) * snowy : 0;
+    state.surface.deep = sf ? (sf.deep ?? 0) * snowy : 0;
   }
 
   // Board axes on the surface: f = nose, r = right of nose (toe side for regular).
@@ -296,9 +344,14 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.plough = 0;
     state.airTime = 0;
     pendingPop = null; poppedThisAir = false;
+    lastEdge = lastFlip = 0; moveEdge = moveFlip = 0;
     state.normal = surfaceNormal(sx, sz);
     clearTrick();
     state.lastTrick = null;
+    state.fallen = false; state.fallTime = 0; state.fallRoll = 0;
+    state.flipAxis = v3(1, 0, 0); state.lipPop = false;
+    underBoard(sx, sz); // (it kept what was under the board where the last ride ended)
+    state.bodyNose = boardAxes(state.heading, state.normal).f; state.bodyUp = { ...state.normal };
     brakeSide = 0;
     jumpPrev = false;
     pushTimer = 0;
@@ -321,6 +374,8 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.speed = 0;
     state.slip = 0;
     clearTrick();
+    state.fallen = false; state.fallTime = 0; state.fallRoll = 0;
+    state.bodyNose = boardAxes(state.heading, state.normal).f; state.bodyUp = { ...state.normal };
     brakeSide = 0;
   }
 
@@ -363,14 +418,64 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
       state.airborne = false;
       if (state.trick) {
         // a trick (or just an air) lands clean, sketchy or bad: both skid on (the board lands as it is, crossed
-        // or not) and cost speed; never a fall
-        const how = landing(v, n);
+        // or not) and cost speed; and at the player's level a bad one is a fall
+        const { how, tilt } = landing(v, n);
         const keep = how === 'bad' ? 1 - P.badLoss : how === 'sketchy' ? 1 - P.sketchyLoss : 1;
         v.x *= keep; v.y *= keep; v.z *= keep;
-        state.lastTrick = { ...state.trick, landing: how };
+        const down = P.falls === 'real' ? how === 'bad' : P.falls === 'rare' ? tilt > P.fallTiltRareDeg * DEG : false;
+        state.lastTrick = { ...state.trick, landing: down ? 'fall' : how };
         clearTrick();
+        if (down) fall();
       }
     }
+  }
+
+  // down in the snow: a body sliding, no edge, no steering. It can still go off a drop (and lands as it is).
+  function fallStep(dt) {
+    const p = state.position;
+    let v = state.velocity;
+    const n = surfaceNormal(p.x, p.z);
+    state.normal = n;
+    updateEdge(0, dt);
+    state.plough = Math.max(0, state.plough - P.ploughRate * dt);
+    v = sub(v, scale(n, dot(v, n)));
+    v = add(v, scale(sub(v3(0, -P.g, 0), scale(n, -P.g * n.y)), dt)); // gravity along the slope
+    v = scale(v, 1 / dragDivisor(len(v), dt));
+    const sp = len(v), dv = P.muFall * P.g * n.y * dt;                // the snow holds a body: it stops, and stays
+    v = sp <= dv ? v3() : scale(v, (sp - dv) / sp);
+    p.x += v.x * dt; p.y += v.y * dt; p.z += v.z * dt;
+    const ground = terrain.heightAt(p.x, p.z);
+    if (p.y - ground > P.maxSnap) state.airborne = true;
+    else {
+      p.y = ground;
+      const n2 = surfaceNormal(p.x, p.z);
+      v = sub(v, scale(n2, dot(v, n2)));
+      state.normal = n2;
+    }
+    // the board (the skis) comes round under the sliding body: nose first the way it slides, down the slope once
+    // it has stopped; by the time it stands up it points where it will ride
+    const vh = Math.hypot(v.x, v.z), nh = Math.hypot(state.normal.x, state.normal.z);
+    // ...but first, going over, it is across the slide, the side it goes over leading (the body rolls along the
+    // slide with the board as the axle)
+    const going = state.fallTime < rollTime && vh > 1;
+    const want = going ? headingOf(v.x, v.z) - state.fallSide * Math.PI / 2
+      : vh > 1 ? headingOf(v.x, v.z) : nh > 0.02 ? headingOf(state.normal.x, state.normal.z) : state.heading;
+    const turn = (going ? P.fallAcrossRate : P.fallTurnRate) * dt;
+    state.heading = wrapAngle(state.heading + clamp(wrapAngle(want - state.heading), -turn, turn));
+    // how far across the slide the board is: the spray and the trace take it as the skid it is (a fan of snow,
+    // a wide smear)
+    const off = vh > 1 ? Math.abs(wrapAngle(headingOf(v.x, v.z) - state.heading)) : 0;
+    state.slip = Math.min(off, Math.PI - off);
+    underBoard(p.x, p.z);
+    state.velocity.x = v.x; state.velocity.y = v.y; state.velocity.z = v.z;
+  }
+
+  // back on your feet, riding off the way you're sliding (or down the fall line when stopped)
+  function getUp() {
+    const v = state.velocity, n = state.normal;
+    if (Math.hypot(v.x, v.z) > 1) state.heading = headingOf(v.x, v.z);
+    else if (Math.hypot(n.x, n.z) > 0.02) state.heading = headingOf(n.x, n.z);
+    state.fallen = false;
   }
 
   function groundStep(dt, inp) {
@@ -501,12 +606,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     ({ f, r } = boardAxes(state.heading, n));
     vf = dot(v, f); vr = dot(v, r);
     // bare ground or rock under the board: the base drags (rock wins where both)
-    const sf = surfaceAt ? surfaceAt(p.x, p.z) : null;
-    state.surface.ground = sf ? sf.ground * (1 - sf.rock) : 0;
-    state.surface.rock = sf ? sf.rock : 0;
-    const snowy = 1 - Math.max(state.surface.ground, state.surface.rock);
-    state.surface.soft = sf ? (sf.soft ?? 0) * snowy : 0;
-    state.surface.deep = sf ? (sf.deep ?? 0) * snowy : 0;
+    underBoard(p.x, p.z);
     // the snow the board ploughs through: drag growing with speed squared
     if (state.surface.deep > 0) { const k = 1 / (1 + P.deepPlow * state.surface.deep * Math.hypot(vf, vr) * dt); vf *= k; vr *= k; }
     const muAlong = P.muBase + P.muCarve * engageEff + P.muPlough * plough + P.muGround * state.surface.ground + P.muRock * state.surface.rock + P.muSoft * state.surface.soft;
@@ -568,6 +668,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     if (pushTimer > 0) return;
     pushTimer += P.pushPeriod;
     if (pushTimer < 0) pushTimer = P.pushPeriod;
+    state.pushes++;
     const n = surfaceNormal(state.position.x, state.position.z);
     const { f } = boardAxes(state.heading, n);
     const v = state.velocity;
@@ -579,8 +680,9 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   function substep(dt, inp) {
     const was = state.airborne;
     if (state.airborne) airStep(dt, inp);
+    else if (state.fallen) fallStep(dt);
     else groundStep(dt, inp);
-    if (!was && state.airborne) startAir(inp);
+    if (!was && state.airborne && !state.fallen) startAir(inp); // (down and off a drop: no tricks)
   }
 
   // Is there a lip within the next `secs` of travel? (the same test that throws the board into the air)
@@ -616,7 +718,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   function step(dt, input = {}) {
     if (!(dt > 0)) return;
     dt = Math.min(dt, P.maxFrameDt);
-    const inp = {
+    let inp = {
       edge: clamp(isNum(input.edge) ? input.edge : 0, -1, 1),
       brake: clamp(isNum(input.brake) ? input.brake : 0, 0, 1),
       crouch: clamp(isNum(input.crouch) ? input.crouch : 0, 0, 1),
@@ -624,6 +726,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
       push: clamp(isNum(input.push) ? input.push : 0, 0, 1),
       flip: clamp(isNum(input.flip) ? input.flip : 0, -1, 1), // in the air: + forward flip, - back flip
     };
+    if (state.fallen) inp = { edge: 0, brake: 0, crouch: 0, jump: false, push: 0, flip: 0 }; // down: nothing you press counts
 
     // Ollie: holding jump loads it (the rider sinks), letting go pops along the surface normal. A tap pops
     // at once with almost no load; a crouch counts as loaded (the two don't add up). Let go in the air: nothing.
@@ -646,15 +749,25 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     const h = dt / n;
     const wasAir = state.airborne;
     for (let i = 0; i < n; i++) substep(h, inp);
+    prevEs = nowEs; prevEf = nowEf;
     if (!wasAir && state.airborne) groundNormal = { ...state.normal };
     if (pendingPop) {
       if (state.airborne) { ollie(pendingPop.load, true, inp); pendingPop = null; }
       else if ((pendingPop.t -= dt) <= 0) { ollie(pendingPop.load, false, inp); pendingPop = null; }
     }
     if (state.airborne) state.airTime += dt; else { state.airTime = 0; poppedThisAir = false; }
+    lastEdge = inp.edge; lastFlip = inp.flip;
 
     const v = state.velocity;
     state.speed = len(v);
+
+    if (state.fallen) {
+      state.fallTime += dt;
+      // over: fast at first, easing onto the snow
+      const u = clamp(state.fallTime / rollTime, 0, 1);
+      state.fallRoll = state.fallSide * rollTo * (1 - Math.pow(1 - u, 1.5));
+      if (!state.airborne && ((state.fallTime >= P.fallMin && state.speed < P.getUpSpeed) || state.fallTime >= P.fallMax)) getUp();
+    }
 
     // the body's axes, for drawing: on the snow the board's, in the air turned by the trick
     if (state.airborne) {
@@ -674,6 +787,63 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     else lastGood = snapshot();
   }
 
+  // the jump being loaded is dropped: letting go of it then doesn't pop (the game: at the finish line and on a
+  // pause, where the key coming up must not hop). Still held, it loads again from nothing
+  function dropJump() { jumpPrev = false; state.jumpLoad = 0; pendingPop = null; }
+
+  // a fall, from the snow or in the air: down, sliding on where it was going; nothing pressed counts until it
+  // is up again (by itself: fallMin .. fallMax). A jump being loaded or a trick under way is dropped.
+  function fall() {
+    if (state.fallen) return;
+    state.fallen = true; state.fallTime = 0; state.falls++;
+    // over the edge that leads: the side the board is already sliding towards if it is across the slide at all,
+    // else the edge it is on (on neither: the heel edge, onto the back)
+    const v = state.velocity, vh = Math.hypot(v.x, v.z);
+    const across = vh > 1 ? Math.sin(wrapAngle(headingOf(v.x, v.z) - state.heading)) : 0; // + = sliding towards the toes
+    state.fallSide = Math.abs(across) > 0.3 ? Math.sign(across) : state.edgeAngle > 0.09 ? 1 : -1;
+    const rolls = vh > P.fallRollSpeed[1] ? 2 : vh > P.fallRollSpeed[0] ? 1 : 0;
+    rollTo = Math.PI / 2 + 2 * Math.PI * rolls;
+    rollTime = P.fallTipTime + P.fallRollTime * rolls;
+    state.fallRoll = 0;
+    clearTrick(); dropJump();
+    brakeSide = 0; pushTimer = 0; state.pushing = false; state.crouch = 0;
+  }
+
+  // knocked down by running into something solid: it does not go on through it. Put back where it was the step
+  // before (`from` { x, z }: outside the thing), its speed along the snow turned round into a small throw back,
+  // and down (a fall as any other: flat on the spot at that speed, then up by itself)
+  function knockDown(from = null) {
+    if (state.fallen) return;
+    const v = state.velocity, vh = Math.hypot(v.x, v.z);
+    if (from) {
+      state.position.x = from.x; state.position.z = from.z;
+      const ground = terrain.heightAt(from.x, from.z);
+      if (!state.airborne || state.position.y < ground) state.position.y = ground;
+    }
+    const k = vh > 1e-6 ? -Math.min(P.knockBack * vh, P.knockBackMax) / vh : 0;
+    v.x *= k; v.z *= k;
+    if (!state.airborne) v.y = 0;
+    state.speed = len(v);
+    fall();
+  }
+
+  // blocked by something solid, touched too softly for a knock-down (or by a body sliding into it): it cannot go
+  // in. Put on `spot` { x, z } just outside it; the speed into it (against the unit direction `out` { x, z }) is
+  // taken away and part of it (blockSlide) turned along it, the way it was already going round (to the right
+  // if neither), so it goes round the thing and is never held against it; the speed along it is kept
+  function block(spot, out) {
+    state.position.x = spot.x; state.position.z = spot.z;
+    const ground = terrain.heightAt(spot.x, spot.z);
+    if (!state.airborne || state.position.y < ground) state.position.y = ground;
+    const v = state.velocity, into = -(v.x * out.x + v.z * out.z);
+    if (into > 0) {
+      const tx = -out.z, tz = out.x, along = v.x * tx + v.z * tz, side = along < -1e-6 ? -1 : 1;
+      v.x += out.x * into + tx * side * P.blockSlide * into;
+      v.z += out.z * into + tz * side * P.blockSlide * into;
+    }
+    state.speed = len(v);
+  }
+
   reset(start);
-  return { step, state, reset, params: P };
+  return { step, state, reset, dropJump, fall, knockDown, block, params: P };
 }

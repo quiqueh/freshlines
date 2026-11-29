@@ -1,9 +1,10 @@
 // What the board leaves in the snow: one track point every SPACING metres, and how much snow
-// it sprays. Pure JS, no imports: runs in Node tests. Resort-agnostic.
+// it sprays. Pure JS (imports only skier-pose.js, also pure, for how wide the skis stand): runs in Node tests.
+// Resort-agnostic.
 //
 // createTrackLogic({ pisteAt, softAt, spacing, skis }) -> { step(state, dt) -> { point, spray }, reset() }
-//   skis: two thin lines (tracks.js draws a carve's strip as a pair), centred between the boots;
-//         a skid sweeps both skis' length
+//   skis: two thin lines (tracks.js draws a carve's strip as a pair), centred between the boots and as far
+//         apart as the skis are on the snow (point.apart); a skid sweeps both skis' length
 //   softAt(x, z): how soft the snow is (conditions.js softness; default 1 - piste)
 //   state: board.state (position, velocity, heading, edgeAngle, slip, speed, airborne, normal, surface)
 //   point (or null): {
@@ -11,6 +12,8 @@
 //     nx, ny, nz         snow normal there
 //     sx, sz             unit vector across the direction of travel (horizontal)
 //     width              m
+//     apart              skis only: m from the strip's middle to each of the two lines (where each ski runs on
+//                        the snow: 0.12 riding flat, more in a snowplough, up to 0.45 leaning 65 degrees)
 //     skid               0 = clean carve line, 1 = full sideways scrape
 //     powder             softness: 0 = groomed piste, 1 = off-piste snow, more in deep powder
 //     depth              m: how deep the trough is (0 on groomed snow: only a groove; ~3 cm off-piste,
@@ -19,9 +22,11 @@
 //   }
 //   spray: { carve, skid } particles per second to emit (0 when gliding or in the air)
 
+import { skiOnSnow } from './skier-pose.js';
+
 const DEG = Math.PI / 180;
 const BOARD = { length: 1.56, halfWidth: 0.13 };
-const SKIS = { length: 1.72, halfWidth: 0.19, apart: 0.30 }; // halfWidth: both skis side by side; apart: the two lines
+const SKIS = { length: 1.72, halfWidth: 0.19, line: 0.11 };  // halfWidth: both skis side by side; line: one ski's cut and its soft edges
 const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0.5, skis = false } = {}) {
@@ -67,7 +72,10 @@ export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0
     // footprint across the travel direction: a carve is a thin cut, a skid sweeps the board's length
     const sweep = GEAR.length * Math.sin(Math.min(slip, 90 * DEG)) + 2 * GEAR.halfWidth * Math.cos(Math.min(slip, 90 * DEG));
     let carveW = 0.07 + 0.05 * smoothstep(20 * DEG, 50 * DEG, edge); // the cut plus the snow it pushes aside
-    if (skis) carveW = SKIS.apart + carveW + 0.25 * (s.plough || 0); // both lines; a snowplough's tails apart
+    // skis: the two lines run where the skis do (they stood a fixed 34 cm apart: inside the skis in a carve,
+    // outside them riding flat); the strip holds both, and a snowplough's tails apart
+    const apart = skis ? skiOnSnow(s.edgeAngle || 0, s.plough || 0) : 0;
+    if (skis) carveW = 2 * apart + SKIS.line + (carveW - 0.07) + 0.25 * (s.plough || 0);
     let width = carveW + (sweep - carveW) * skid;
     width *= 1 + 0.6 * powder;                                       // soft snow: a wider trough
     width = Math.max(width, 0.5 * deep);                             // knee-deep: the sunk board's trench
@@ -75,11 +83,14 @@ export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0
     const k = gap || wPrev === null ? 1 : 0.35;
     width = wPrev === null ? width : wPrev + (width - wPrev) * k;
     const skidS = gap ? skid : kPrev + (skid - kPrev) * k;
+    // (the lines themselves are not eased: they are where the skis are at this point; the strip always holds them)
+    if (skis) width = Math.max(width, 2 * apart + SKIS.line);
     wPrev = width; kPrev = skidS;
     const n = s.normal || { x: 0, y: 1, z: 0 };
     const point = {
       x: p.x + rx * off, y: p.y, z: p.z + rz * off,
       nx: n.x, ny: n.y, nz: n.z, sx, sz, width, skid: skidS, powder, gap,
+      ...(skis ? { apart } : null),
       // your call: half, then a third less. Skis: two grooves, not one hollow, unless knee-deep (both skis sink in one trench)
       depth: powder < 0.5 || (skis && deep < 0.3) ? 0 : Math.min(0.155, (0.05 * powder + 0.11 * deep) * 2 / 3),
     };

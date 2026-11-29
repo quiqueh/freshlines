@@ -153,7 +153,12 @@ export async function loadRig(url, look, { yaw = 0, legTint = null, name = 'rig'
 
   // every frame, before posing: all bones back to rest
   function begin() {
-    holder.updateMatrixWorld(true);
+    // the holder's place in the world as the figure stands NOW: its parents first (rider.js has just moved the
+    // figure, and nothing has drawn it yet). With only the holder's own matrix redone, its parents' were last
+    // frame's, while every bone set after this is measured against this frame's: each was off by what the
+    // figure had turned since the last frame, so the boots swam in the bindings whenever the board rolled from
+    // edge to edge (up to 21 cm and 16 degrees, measured), and stood still when it did not
+    holder.updateWorldMatrix(true, false);
     holderQInv.setFromRotationMatrix(holder.matrixWorld).invert();
     for (const [b, r] of restLocal) { b.quaternion.copy(r.q); b.position.copy(r.p); }
     model.updateMatrixWorld(true);

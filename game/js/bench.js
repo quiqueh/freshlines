@@ -4,7 +4,7 @@
 // what it costs (bench-stats.js). At the finish a card shows the numbers: take a screenshot.
 // The last result is also kept in localStorage ('baqueira.bench.last') and in window.__bench.
 //
-// createBench({ renderer, build, length, conditionsLabel, trees, people, tracks, ridden }) -> {
+// createBench({ renderer, build, length, conditionsLabel, trees, people, tracks }) -> {
 //   update(frameSeconds, distanceAlongRun, peopleCount)   every frame while riding
 //   finish(note)                                            shows the card (note: why it stopped, if early)
 //   get done
@@ -24,7 +24,7 @@ function gpuName(renderer) {
   } catch { return 'unknown GPU'; }
 }
 
-export function createBench({ renderer, build, length, conditionsLabel, trees, people, tracks, ridden }) {
+export function createBench({ renderer, build, length, conditionsLabel, trees, people, tracks }) {
   const stats = createBenchStats({ length });
   const treesWere = trees.object3d.visible;
   let off = null, done = false;
@@ -35,7 +35,6 @@ export function createBench({ renderer, build, length, conditionsLabel, trees, p
     trees.setVisible(off === 'trees' ? false : treesWere);
     people.object3d.visible = off !== 'people';
     tracks.object3d.visible = off !== 'spray';
-    if (ridden) ridden.object3d.visible = off !== 'spray';
     renderer.shadowMap.autoUpdate = off !== 'shadows'; // the shadow pass is skipped; the last map stays
   }
 

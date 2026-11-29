@@ -3,7 +3,7 @@
 // Two levels of detail: faceted stones with shadows near the camera, simpler ones further out, none
 // beyond FAR (a few pixels). Resort-agnostic.
 //
-// createBoulders({ terrain, look }) -> { object3d, update(camera), stats }
+// createBoulders({ terrain, look }) -> { object3d, update(camera), stats, list }
 import * as THREE from 'three';
 import { placeBoulders, KINDS } from './boulders-place.js';
 
@@ -25,7 +25,7 @@ function stoneGeometry(kind, detail) {
     if (v.y < -0.35) v.y = -0.35 + (v.y + 0.35) * 0.3; // a flatter underside (it sits in the snow)
     p.setXYZ(i, v.x, v.y, v.z);
   }
-  const ng = g.toNonIndexed(); // faceted: granite breaks in planes
+  const ng = g.index ? g.toNonIndexed() : g; // faceted: granite breaks in planes (this shape already is)
   ng.computeVertexNormals();
   return ng;
 }
@@ -131,5 +131,5 @@ export function createBoulders({ terrain, look }) {
     }
   }
 
-  return { object3d: group, update, stats };
+  return { object3d: group, update, stats, list }; // list: where they lie (obstacles.js)
 }

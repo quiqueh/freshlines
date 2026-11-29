@@ -181,6 +181,13 @@ export function createSpray({ terrain, look, softAt = null }) {
       ox = sx * dir; oz = sz * dir;
       out = (2 + 3.8 * r01()) * power;
       up = (0.8 + 2.6 * r01()) * (0.6 + 0.4 * power);
+    } else if (mode === 'burst') {
+      // a fall: the body going through the snow throws it on ahead and up, from all along where it lies
+      along = (r01() - 0.5) * 1.8;
+      const w = (r01() - 0.5) * 1.4;
+      ox = tx + sx * w; oz = tz + sz * w;
+      out = (1 + 3 * r01()) * power;
+      up = (1.2 + 3.2 * r01()) * (0.6 + 0.4 * power);
     } else {
       along = 0.5 + 0.4 * r01();
       const kk = r01() < 0.5 ? -1 : 1;
@@ -219,9 +226,13 @@ export function createSpray({ terrain, look, softAt = null }) {
     const sheet = (1 - skid) * load * 9000 * snow;
     const fan = skid * smooth(2, 8, vh) * (0.5 + 0.5 * smooth(4, 15, vh)) * 9000 * snow;
     const bow = deep * smooth(2, 10, vh) * 1600;
+    // a fall (state.fallen): a burst of snow while the body tumbles and slides, with a cloud of fine snow
+    // whatever the snow is like (a groomed piste gives none to a board)
+    const down = s.fallen ? smooth(1, 6, vh) : 0;
+    const burst = down * 5000 * snow;
     const power = 0.6 + 0.4 * smooth(5, 20, vh) + 0.3 * deep;
     // dust only where the snow is soft; clumps only where it's deep (shares of the grains)
-    return { sheet, fan, bow, power, dust: 0.05 * smooth(0.5, 1.3, snow), clump: 0.01 * smooth(1.0, 1.6, snow) };
+    return { sheet, fan, bow, burst, power, dust: Math.max(0.05 * smooth(0.5, 1.3, snow), 0.25 * down), clump: 0.01 * smooth(1.0, 1.6, snow) };
   }
 
   let counts = { grains: 0, dust: 0, clumps: 0 };
@@ -231,10 +242,10 @@ export function createSpray({ terrain, look, softAt = null }) {
     updateLight(s.position, dt);
     if (gate && !s.airborne) {
       const R = rates(s);
-      const total = R.sheet + R.fan + R.bow;
+      const total = R.sheet + R.fan + R.bow + R.burst;
       const pick = () => {
         const x = r01() * total;
-        return x < R.sheet ? 'sheet' : x < R.sheet + R.fan ? 'fan' : 'bow';
+        return x < R.sheet ? 'sheet' : x < R.sheet + R.fan ? 'fan' : x < R.sheet + R.fan + R.bow ? 'bow' : 'burst';
       };
       owed[GRAIN] += total * dt; owed[DUST] += total * R.dust * dt; owed[CLUMP] += total * R.clump * dt;
       for (const k of [GRAIN, DUST, CLUMP]) while (owed[k] >= 1) { emit(s, pick(), k, R.power); owed[k] -= 1; }

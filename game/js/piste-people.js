@@ -93,7 +93,9 @@ export function createPistePeople({ pistes, heightAt, seed = 1, density = 1, opt
       const pr = b.route.project(E.x, E.z);
       if (pr.offset > 30 || b.route.length - pr.d < 60) continue;
       const Tb = tangent(b.route, pr.d);
-      if (Ta.x * Tb.x + Ta.z * Tb.z < -0.2) continue; // not back up the way they came
+      // not back the way they came. (A side piste may meet a run at a sharp angle and still lead down it:
+      // up to ~125°. At -0.2 one that came in at ~105° led nowhere, and people stood on the run there.)
+      if (Ta.x * Tb.x + Ta.z * Tb.z < -0.6) continue;
       a.links.push({ line: b, d: pr.d });
     }
   }
@@ -367,17 +369,19 @@ export function createPistePeople({ pistes, heightAt, seed = 1, density = 1, opt
       }
     }
     for (const p of people) step(p, dt, you);
-    // gone: far away and out of sight, or stopped at the end of a piste out of sight
+    // gone: far away and out of sight, or stopped at the end of a piste out of sight. Never in view: someone
+    // who has stopped at the foot of a piste stays there while you can see them (they were taken away as they
+    // stopped, if they had been about for two minutes)
     for (let i = people.length - 1; i >= 0; i--) {
       const p = people[i], d = Math.hypot(p.x - cam.x, p.y - cam.y, p.z - cam.z);
       const visible = d <= O.hideBeyond && seen(p.x, p.y, p.z);
-      if (d > O.drop || (d > O.keep && !visible) || (p.end && p.v < 0.1 && (!visible || p.age > 120))) people.splice(i, 1);
+      if (d > O.drop || (d > O.keep && !visible) || (p.end && p.v < 0.1 && !visible)) people.splice(i, 1);
     }
     spawnTimer -= dt;
     if (spawnTimer <= 0) {
       spawnTimer = 0.25;
-      let count = 0;
-      for (const p of people) if (Math.hypot(p.x - cam.x, p.z - cam.z) < O.ringMax) count++;
+      let count = 0; // those riding (the ones standing at the foot of a piste don't keep others from coming)
+      for (const p of people) if (!(p.end && p.v < 0.1) && Math.hypot(p.x - cam.x, p.z - cam.z) < O.ringMax) count++;
       if (count < target(cam) - 0.5 && people.length < O.max) trySpawn(cam, seen, false);
     }
   }

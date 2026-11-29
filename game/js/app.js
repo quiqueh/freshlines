@@ -34,12 +34,12 @@ import { createRider, createChaseCam, createFirstPersonCam } from './rider.js';
 import { createSkier } from './skier.js';
 import { trickName } from './trick-view.js';
 import { FEATURES } from './features.js';
-import { createRidden } from './ridden.js';
 import { createRoute, spawnOnRoute } from './route.js';
 import { createAutopilot } from './autopilot.js';
 import { createTrees } from './trees.js';
 import { createMarkers } from './markers.js';
 import { createBoulders } from './boulders.js';
+import { createObstacles, createHits } from './obstacles.js';
 import { crossedLine } from './markers-place.js';
 import { createTracks } from './tracks.js';
 import { makeNoiseField } from './noise.js';
@@ -52,6 +52,7 @@ import { conditions, pickConditions, softness, WEATHERS, DEPTHS } from './condit
 import { createSnowfall } from './snowfall.js';
 import { createPeople } from './people.js';
 import { createHome, HOME_FOV } from './home.js';
+import { fmtTime, sameName } from './text.js';
 import { createBench, BENCH_HINT_TOUCH, BENCH_HINT_KEYS } from './bench.js';
 
 const params = new URLSearchParams(location.search);
@@ -72,7 +73,13 @@ if (params.has('fps')) debugEl.style.display = 'block'; // the readout from the 
 
 // ---------- renderer ----------
 // stencil: the board's hollow in soft snow is cut into the view with it (trench.js)
-const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true, powerPreference: 'high-performance' });
+// (index.html's __load: what the loading screen says when this page can't get going, and when it has)
+const renderer = (() => {
+  try { return new THREE.WebGLRenderer({ antialias: true, stencil: true, powerPreference: 'high-performance' }); } catch (err) {
+    window.__load?.failed("This browser can't draw the mountain: its 3D graphics (WebGL) are off or missing. Try another browser or device.");
+    throw err;
+  }
+})();
 // 1.5 keeps 60 fps on large retina screens; the look is soft enough that 2x adds little.
 // Phones start at 1 and follow the frame rate (0.6 .. 1.5, never above the screen's own)
 const resolution = PHONE && !BENCH ? createResolution({ start: Math.min(window.devicePixelRatio, 1), min: 0.6, max: Math.min(window.devicePixelRatio, 1.5) }) : null;
@@ -81,16 +88,35 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 30000);
+// (set up before the mountain loads: a phone turned, or a window resized, while it does counts too)
+addEventListener('resize', () => {
+  if (!resolution && !BENCH) renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); // another screen, or the page zoomed
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  creditsRoom();
+  if (veil.classList.contains('with-map') && !veil.classList.contains('hidden')) drawMap();
+});
+// the credits' height, for the screens with a map to keep clear of them (index.html --credits-h)
+function creditsRoom() { document.documentElement.style.setProperty('--credits-h', `${$('credits').offsetHeight}px`); }
 
 // ---------- resort ----------
-const resort = await loadResort(`../resorts/${resortId}/`);
+const resort = await loadResort(`../resorts/${resortId}/`).catch((err) => {
+  // a resort in the address that isn't here: say so, with the way back; anything else: the loading screen's own words
+  if (params.get('resort') && /resort\.json: HTTP 404/.test(err.message)) {
+    const back = new URL(location.href);
+    back.searchParams.delete('resort');
+    window.__load?.failed(`There's no mountain called “${params.get('resort').slice(0, 40)}” here.`, { label: 'Back to Freshlines', href: back.href });
+  } else window.__load?.failed();
+  throw err;
+});
 const M = resort.manifest;
 // the runs: the chosen one becomes M.run, which everything else reads (map, conditions, screens)
 const RUNS = M.runs || [M.run];
 const RUN_KEY = `baqueira.run.${resortId}`;
 let runIdx = 0;
 try { const k = RUNS.findIndex((r) => String(r.osm_way) === localStorage.getItem(RUN_KEY)); if (k >= 0) runIdx = k; } catch { /* storage blocked */ }
-if (params.get('run')) { const k = RUNS.findIndex((r) => r.name.toLowerCase() === params.get('run').toLowerCase()); if (k >= 0) runIdx = k; }
+if (params.get('run')) { const k = RUNS.findIndex((r) => sameName(r.name, params.get('run'))); if (k >= 0) runIdx = k; } // ?run=olimpica is Olímpica
 M.run = RUNS[runIdx];
 document.title = `${M.run.name} · ${M.name}`;
 const look = createLook({ renderer, scene, resort, shadowMapSize: PHONE ? 2048 : undefined });
@@ -106,6 +132,15 @@ const markers = createMarkers({ resort, terrain, look });
 scene.add(markers.object3d);
 const boulders = createBoulders({ terrain, look });
 scene.add(boulders.object3d);
+// falls: how often you fall, Real / Rare / Never (start and pause screens; remembered; ?falls=real|rare|never).
+// Bad landings (board.js params.falls) and running into a tree, a stone, a lift tower or a lift station
+// (obstacles.js); never people, piste poles or signs.
+// A new player gets Never: the game as it always was.
+const FALLS = [{ id: 'real', label: 'Real' }, { id: 'rare', label: 'Rare' }, { id: 'never', label: 'Never' }];
+let falls = 'never';
+try { const f = localStorage.getItem('baqueira.falls'); if (FALLS.some((o) => o.id === f)) falls = f; } catch { /* storage blocked: never */ }
+if (FALLS.some((o) => o.id === (params.get('falls') || '').toLowerCase())) falls = params.get('falls').toLowerCase();
+const hits = createHits(createObstacles({ trees: TREES ? trees.trees : null, boulders: boulders.list, towers: markers.solids.towers, stations: markers.solids.stations }));
 const snowfall = createSnowfall({ look, renderer, count: PHONE ? 14000 : undefined });
 scene.add(snowfall.object3d);
 // people skiing and boarding the pistes: on or off on the start and pause screens (remembered), ?people=0|1
@@ -140,11 +175,6 @@ const softAt = (x, z) => softness(cond, terrain.maskAt(x, z).piste);
 
 const tracks = createTracks({ terrain, look, softAt });
 scene.add(tracks.object3d);
-// pistes that look ridden (?ridden=0 off): people's lines, and the morning's unless the snow is fresh
-const ridden = FEATURES.ridden ? createRidden({ terrain, pistes: resort.pistes }) : null;
-if (ridden) scene.add(ridden.object3d);
-const prefillRidden = () => ridden?.prefill({ fresh: cond.fresh, near: { x: M.run.start.x, z: M.run.start.z, r: 2500 } });
-prefillRidden();
 look.setTreeArea(TREES ? trees.area : null);
 camera.far = terrain.horizonDistance;
 camera.updateProjectionMatrix();
@@ -217,13 +247,19 @@ function toggleMute() {
   try { localStorage.setItem('baqueira.muted', sound.muted ? '1' : '0'); } catch { /* fine */ }
 }
 addEventListener('pointerdown', () => sound.start());
-// hidden tab: the loop stops, so fade here
-document.addEventListener('visibilitychange', () => { if (document.hidden) sound.setActive(false); });
+// hidden tab: the loop stops, so fade here; and the ride waits on the pause screen (it carried on the moment
+// you came back). Not the autopilot's: it rides in tabs nobody is looking at
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  sound.setActive(false);
+  if (mode === 'riding' && !pilot) pause(true);
+});
 
 // ---------- screens ----------
 const COLOUR = { novice: 'green', easy: 'blue', intermediate: 'red', advanced: 'black', expert: 'black', freeride: 'freeride' };
 const runLabel = () => `${M.name} · ${COLOUR[M.run.difficulty] || M.run.difficulty} run`;
 $('credits').textContent = [...M.attribution, trees.credit].join(' · ');
+creditsRoom();
 const KEYS_HELP = TOUCH ? 'left thumb: slide to carve, up to push &nbsp;·&nbsp; right thumb: jump, brake, crouch' : '← → carve &nbsp;·&nbsp; ↓ brake &nbsp;·&nbsp; ↑ push &nbsp;·&nbsp; space jump &nbsp;·&nbsp; shift crouch &nbsp;·&nbsp; C view &nbsp;·&nbsp; M sound<br>' +
   'or a gamepad: left stick, B to brake, A to jump';
 
@@ -253,10 +289,19 @@ function buildPicker() {
       b.textContent = o.label;
       b.setAttribute('role', 'radio');
       b.dataset.key = key; b.dataset.id = o.id;
-      b.addEventListener('click', () => {
+      b.addEventListener('click', (e) => {
+        // picked with the mouse or a finger: the choice doesn't keep the keyboard, so Space / Enter still start
+        // the ride (picked with the keyboard it does: e.detail is 0, and Tab carries on from there)
+        if (e.detail > 0) b.blur();
         if (key === 'ride') { setRide(o.id); return; }
         if (key === 'view') { setView(o.id); markPicker(); return; }
         if (key === 'run') { setRun(RUNS.findIndex((r) => String(r.osm_way) === o.id)); return; }
+        if (key === 'falls') {
+          falls = o.id;
+          try { localStorage.setItem('baqueira.falls', o.id); } catch { /* fine */ }
+          markPicker();
+          return;
+        }
         if (key === 'people') {
           peopleOn = o.id === 'on';
           people.setEnabled(peopleOn);
@@ -267,7 +312,6 @@ function buildPicker() {
         choice = { ...choice, [key]: o.id };
         try { localStorage.setItem('baqueira.conditions', JSON.stringify(choice)); } catch { /* fine */ }
         applyConditions();
-        prefillRidden();
         markPicker();
         if (veil.classList.contains('with-map')) drawMap();
       });
@@ -276,11 +320,11 @@ function buildPicker() {
     return r;
   };
   if (RUNS.length > 1) condEl.append(row('Run', RUNS.map((r) => ({ id: String(r.osm_way), label: r.name })), 'run'));
-  condEl.append(row('Ride', RIDES, 'ride'), row('View', VIEWS, 'view'), row('Weather', WEATHERS, 'weather'), row('Snow', DEPTHS, 'depth'), row('People', PEOPLE, 'people'));
+  condEl.append(row('Ride', RIDES, 'ride'), row('Falls', FALLS, 'falls'), row('View', VIEWS, 'view'), row('Weather', WEATHERS, 'weather'), row('Snow', DEPTHS, 'depth'), row('People', PEOPLE, 'people'));
   markPicker();
 }
 function markPicker() {
-  for (const b of condEl.querySelectorAll('button')) b.setAttribute('aria-checked', String((b.dataset.key === 'ride' ? ride : b.dataset.key === 'view' ? view : b.dataset.key === 'run' ? String(M.run.osm_way) : b.dataset.key === 'people' ? (peopleOn ? 'on' : 'off') : choice[b.dataset.key]) === b.dataset.id));
+  for (const b of condEl.querySelectorAll('button')) b.setAttribute('aria-checked', String((b.dataset.key === 'ride' ? ride : b.dataset.key === 'view' ? view : b.dataset.key === 'run' ? String(M.run.osm_way) : b.dataset.key === 'people' ? (peopleOn ? 'on' : 'off') : b.dataset.key === 'falls' ? falls : choice[b.dataset.key]) === b.dataset.id));
 }
 buildPicker();
 
@@ -293,14 +337,11 @@ function showVeil(title, sub, hint, keys = '', withMap = false, choose = false) 
   $('keys').innerHTML = keys;
   veil.classList.toggle('with-map', withMap);
   veil.classList.remove('hidden');
+  veil.inert = false;
   if (withMap) drawMap();
 }
-const hideVeil = () => veil.classList.add('hidden');
-
-function fmtTime(s) {
-  const m = Math.floor(s / 60), r = Math.round(s - m * 60);
-  return m ? `${m} min ${r} s` : `${r} s`;
-}
+// hidden: out of sight and out of the keyboard's reach (its choices took Tab, then Enter, while riding)
+const hideVeil = () => { veil.classList.add('hidden'); veil.inert = true; };
 
 // ---------- state ----------
 let mode = HOME ? 'home' : 'intro'; // home | intro | riding | paused | finished
@@ -314,9 +355,10 @@ const fadeEl = $('fade');
 
 function placeAtStart() {
   board.reset(spawn);
+  hits.reset();
   tracks.reset();
   track.reset();
-  soundMix.reset();
+  soundMix.reset(board.state);
   rider.place(board.state, 0, true);
   updateCamera(0, true);
 }
@@ -345,7 +387,6 @@ function setRun(i) {
   followRun();
   runAlt = runAltOf();
   applyConditions();
-  prefillRidden();
   placeAtStart();
   rideTime = 0; stillTime = 0;
   $('title').textContent = M.run.name;
@@ -354,6 +395,7 @@ function setRun(i) {
   if (veil.classList.contains('with-map')) drawMap();
 }
 let bench = null, benchD = 0, benchN = 0;
+let jumpArmed = true; // false from a start until jump is let go: the key or button that starts the ride doesn't also jump
 function startRide() {
   if (BENCH && bench) return; // one ride per benchmark: reload for another
   if (TOUCH) goFullscreen();
@@ -362,14 +404,16 @@ function startRide() {
   placeAtStart();
   rideTime = 0;
   stillTime = 0;
+  jumpArmed = false;
   mode = 'riding';
   hideVeil();
   if (BENCH) bench = createBench({ renderer, build: 'main build', length: route.length,
-    conditionsLabel: `${M.run.name}, sun, good base, people on`, trees, people, tracks, ridden: null });
+    conditionsLabel: `${M.run.name}, sun, good base, people on`, trees, people, tracks });
 }
 function pause(on) {
   if (on && mode === 'riding') {
     mode = 'paused';
+    board.dropJump(); // a jump being loaded: letting go of it during the pause mustn't hop on the way back
     showVeil(M.run.name, runLabel(), TOUCH ? '' : 'Esc to continue · R to start again', TOUCH ? '' : KEYS_HELP, true, true);
   } else if (!on && mode === 'paused') {
     mode = 'riding';
@@ -379,6 +423,7 @@ function pause(on) {
 function finishRide() {
   mode = 'finished';
   finishTimer = 0;
+  board.dropJump(); // crossing the line with jump held: no hop as the rider's input ends
   bench?.finish();
 }
 
@@ -427,7 +472,10 @@ function leaveHome() {
   document.title = `${M.run.name} · ${M.name}`;
   showIntro();
 }
-for (const b of homeEl.querySelectorAll('[data-ride]')) b.addEventListener('click', () => home?.pick(b.dataset.ride));
+for (const b of homeEl.querySelectorAll('[data-ride]')) b.addEventListener('click', (e) => {
+  home?.pick(b.dataset.ride);
+  if (e.detail > 0) $('start').focus({ preventScroll: true }); // picked with the mouse: Enter still starts
+});
 $('start').addEventListener('click', () => { if (TOUCH) goFullscreen(); leaveHome(); });
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (mode !== 'home' || e.pointerType === 'touch') return;
@@ -443,6 +491,7 @@ renderer.domElement.addEventListener('click', (e) => {
 
 if (HOME) enterHome();
 else showIntro();
+window.__load?.done();
 if (AUTOPILOT && !BENCH) startRide();
 
 // ---------- controls outside the board ----------
@@ -452,6 +501,8 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.repeat) return;
+  // with the readout up, F falls (to look at a fall whatever the level)
+  if (e.code === 'KeyF' && mode === 'riding' && debugEl.style.display === 'block') { board.fall(); return; }
   sound.start();
   // keys on a focused condition choice work the choice (Tab moves between them), not the game
   if (e.target instanceof HTMLButtonElement && condEl.contains(e.target) && /^(Tab|Enter|Space|NumpadEnter)$/.test(e.code)) return;
@@ -505,18 +556,15 @@ function pollPadButtons() {
     padPrev = now; padPrev.axis = dir;
     return;
   }
-  if (mode === 'intro' || mode === 'finished') { if (now.some((b, i) => b && !padPrev[i])) startRide(); }
+  // any button rides (again), but at the finish only once its screen is up: jump or brake pressed while
+  // gliding past the line took you straight back to the top, and the finish screen never showed
+  if (mode === 'intro' || mode === 'finished') {
+    if ((mode === 'intro' || !veil.classList.contains('hidden')) && now.some((b, i) => b && !padPrev[i])) startRide();
+  }
   else if (pressed(9)) pause(mode === 'riding');      // Start
   else if (pressed(3) && mode !== 'paused') startRide(); // Y
   padPrev = now;
 }
-
-addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  if (veil.classList.contains('with-map') && !veil.classList.contains('hidden')) drawMap();
-});
 
 // ---------- loop ----------
 const FIXED = 1 / 60;
@@ -535,15 +583,27 @@ renderer.setAnimationLoop(() => {
     bench.update((now - last0) / 1000, benchD, people.stats.drawn);
     if (rideTime > 480 || stillTime > 20) { bench.finish(`Stopped early at ${benchD.toFixed(0)} m of ${route.length.toFixed(0)} m (${rideTime > 480 ? 'took too long' : 'the rider got stuck'}).`); mode = 'finished'; finishTimer = 0; }
   }
-  if (resolution && mode === 'riding') { const pr = resolution.update(frame); if (pr) renderer.setPixelRatio(pr); }
+  // (the frame's real time, not the clamped one: resolution.js leaves out hitches and hidden tabs by their length)
+  if (resolution && mode === 'riding') { const pr = resolution.update((now - last0) / 1000); if (pr) renderer.setPixelRatio(pr); }
 
-  const human = input.poll();
+  // the player's keys: a fresh sample for every physics step while riding (board.js tells holding an arrow
+  // from letting it go by comparing a step's input with the step before: two steps must never share one, as
+  // they did below 60 fps); otherwise once a frame, so the key ramps keep easing on the screens
+  if (mode !== 'riding' || pilot) input.poll();
   if (mode === 'riding' || mode === 'finished') {
     acc += frame * SIM;
     while (acc >= FIXED) {
-      const inp = mode === 'finished' ? { ...IDLE, brake: 0.4 } : (pilot ? pilot.poll(board.state) : human);
+      const inp = mode === 'finished' ? { ...IDLE, brake: 0.4 } : (pilot ? pilot.poll(board.state) : input.poll(FIXED));
+      if (!jumpArmed) { if (inp.jump) inp.jump = false; else jumpArmed = true; }
       const before = { x: board.state.position.x, z: board.state.position.z };
+      // the level: the autopilot and the benchmark never fall, whatever is picked
+      const level = pilot || BENCH || mode !== 'riding' ? 'never' : falls;
+      board.params.falls = level;
       board.step(FIXED, inp);
+      // a tree, a stone, a lift tower or a station (solid at Real and Rare): run into hard, knocked down there,
+      // where it was before this step; touched softly, or sliding into it after a fall, pushed round it
+      const hit = hits.check(board.state, level);
+      if (hit) { if (hit.knock) board.knockDown(before); else board.block(hit.spot, hit.out); }
       if (mode === 'riding') {
         rideTime += FIXED;
         stillTime = board.state.speed < 0.3 && !board.state.airborne ? stillTime + FIXED : 0;
@@ -588,7 +648,6 @@ renderer.setAnimationLoop(() => {
   else { rider.place(board.state, frame); updateCamera(frame); }
   markers.update(now / 1000, camera);
   people.update(frame * (mode === 'riding' || mode === 'finished' ? SIM : 1), board.state, camera);
-  if (ridden && peopleOn) ridden.update(people.crowd.people);
   boulders.update(camera);
   trees.update(camera);
   look.update(camera, frame);
@@ -602,7 +661,7 @@ renderer.setAnimationLoop(() => {
     const prog = route ? route.project(s.position.x, s.position.z) : null;
     debugEl.textContent =
       `fps ${fpsAvg.toFixed(0)}  px ${renderer.getPixelRatio().toFixed(2)}${PHONE ? ' phone' : ''}  calls ${i.calls}  tris ${(i.triangles / 1e6).toFixed(2)} M  trees ${trees.stats().nearTrees} near  people ${people.stats.people} (${people.stats.drawn} drawn)\n` +
-      `speed ${(s.speed * 3.6).toFixed(0)} km/h  edge ${(s.edgeAngle * 57.3).toFixed(0)}°  slip ${(s.slip * 57.3).toFixed(0)}°${s.airborne ? '  air' : ''}${s.pushing ? '  push' : ''}\n` +
+      `speed ${(s.speed * 3.6).toFixed(0)} km/h  edge ${(s.edgeAngle * 57.3).toFixed(0)}°  slip ${(s.slip * 57.3).toFixed(0)}°${s.airborne ? '  air' : ''}${s.pushing ? '  push' : ''}${s.fallen ? '  down' : ''}\n` +
       (s.lastTrick && s.lastTrick.air > 0.25 ? `trick ${trickName(s.lastTrick)}\n` : '') +
       (prog ? `run ${prog.d.toFixed(0)} / ${route.length.toFixed(0)} m  off-line ${prog.offset.toFixed(1)} m\n` : '') +
       `time ${rideTime.toFixed(1)} s  mode ${mode}${pilot ? '  autopilot' : ''}${SIM > 1 ? ` x${SIM}` : ''}\n` +
@@ -613,8 +672,8 @@ renderer.setAnimationLoop(() => {
 
 // for console inspection and automated checks
 window.__game = {
-  get board() { return board; }, get rider() { return rider; }, get ride() { return ride; }, setRide, get run() { return M.run; }, setRun, terrain, look, get route() { return route; }, renderer, camera, trees, scene, markers, chase, tracks, firstPerson, setView, sound, soundMix, pisteMap, drawMap, track, boulders, snowfall, people,
-  get conditions() { return cond; }, ridden,
+  get board() { return board; }, get rider() { return rider; }, get ride() { return ride; }, get falls() { return falls; }, setRide, get run() { return M.run; }, setRun, terrain, look, get route() { return route; }, renderer, camera, trees, scene, markers, chase, tracks, firstPerson, setView, sound, soundMix, pisteMap, drawMap, track, boulders, snowfall, people,
+  get conditions() { return cond; },
   get view() { return view; },
   get mode() { return mode; }, get home() { return home; }, leaveHome, get rideTime() { return rideTime; }, get fps() { return fpsAvg; },
   get progress() { return route ? route.project(board.state.position.x, board.state.position.z).d : 0; },

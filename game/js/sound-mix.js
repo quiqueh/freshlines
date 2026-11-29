@@ -1,8 +1,9 @@
 // What the ride should sound like this frame: loudness and tone for each sound, from the board's state.
 // Pure JS, no imports: runs in Node tests. sound.js turns these numbers into Web Audio. Resort-agnostic.
 //
-// createSoundMix({ lifts, rng }) -> { update(state, dt, { powder }) -> levels, reset() }
-//   state: board.state (speed, velocity, edgeAngle, slip, airborne, pushing, normal, position, surface)
+// createSoundMix({ lifts, rng }) -> { update(state, dt, { powder }) -> levels, reset(state) }
+//   state: board.state (speed, velocity, edgeAngle, slip, airborne, pushing, pushes, normal, position, surface)
+//   reset(state): a new ride (state: the board's as it starts, so its pushes so far aren't heard)
 //   lifts: [{ points: [[x, y, z], ...] }] (lifts.json): chairlift creaks near them
 //   powder: softness (conditions.js): 0 = groomed piste, 1 = off-piste snow, up to ~1.8 knee-deep
 //   (state.surface.deep: knee-deep, the edge's hiss becomes a low, muffled whoosh of snow)
@@ -17,7 +18,8 @@
 //     clack:  0..1               a stone catching the base this frame (rock often, a pebble on ground now and then)
 //     breeze: gain               faint constant mountain air
 //     thump:  0..1               landing this frame (0 = none)
-//     step:   0..1               a skating push's step this frame (0 = none)
+//     step:   0..1               a skating push's step this frame (0 = none): one per push the board counts
+//                                (state.pushes), so it lands with the push on a board and on skis alike
 //     creak:  0..1               a distant chairlift creak this frame (0 = none)
 //     load:   { gain, cutoff }   (jumpSound) snow compressing under the board while an ollie loads
 //     pop:    0..1               (jumpSound) the tail snapping off the snow as an ollie pops (0 = none)
@@ -26,8 +28,6 @@
 
 const DEG = Math.PI / 180;
 const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-
-export const STRIDE_S = 0.8; // a skating push, as rider-pose.js
 
 // the wind (your ride 2026-11-26: too loud, one tone all the time -> half as loud, gusts, a tone that drifts;
 // 2026-11-27: still too loud -> another third off; then a whisper: a third of that, the glide unchanged)
@@ -67,10 +67,14 @@ export function distanceToLine(x, z, pts) {
 
 export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = false } = {}) {
   const gust = createDrift(rng, ...WIND.gustS), tone = createDrift(rng, ...WIND.toneS), pitch = createDrift(rng, ...WIND.whistleS);
-  let wasAir = false, prevV = { x: 0, y: 0, z: 0 }, phase = -1, liftTimer = 0, liftNear = 0;
+  let wasAir = false, prevV = { x: 0, y: 0, z: 0 }, liftTimer = 0, liftNear = 0;
   let popsPrev = null, loadPrev = 0;
+  let pushesPrev = null, bout = false; // the board's push count last heard; in a run of pushes
 
-  function reset() { wasAir = false; prevV = { x: 0, y: 0, z: 0 }; phase = -1; liftTimer = 0; liftNear = 0; popsPrev = null; loadPrev = 0; }
+  function reset(s = null) {
+    wasAir = false; prevV = { x: 0, y: 0, z: 0 }; liftTimer = 0; liftNear = 0; popsPrev = null; loadPrev = 0;
+    pushesPrev = s ? s.pushes || 0 : null; bout = false;
+  }
 
   function update(s, dt, { powder = 0 } = {}) {
     const v = s.speed || 0, air = !!s.airborne;
@@ -119,12 +123,14 @@ export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = fals
     const vel = s.velocity || { x: 0, y: 0, z: 0 };
     prevV = { x: vel.x, y: vel.y, z: vel.z };
 
-    // skating: a step as each push starts (the first at once)
+    // skating: a step as each push lands (board.js counts them; the first of a run a little firmer)
     let step = 0;
-    if (s.pushing && !air) {
-      if (phase < 0) { phase = 0; step = 0.7; }
-      else { phase += dt / STRIDE_S; if (phase >= 1) { phase -= 1; step = 0.6 + 0.2 * rng(); } }
-    } else phase = -1;
+    if (!s.pushing || air) bout = false;
+    if (pushesPrev === null) pushesPrev = s.pushes || 0;
+    if ((s.pushes || 0) !== pushesPrev) {
+      pushesPrev = s.pushes || 0;
+      if (s.pushing && !air) { step = bout ? 0.6 + 0.2 * rng() : 0.7; bout = true; }
+    }
 
     // chairlifts: within ~120 m, now and then a creak (more often and louder close by).
     // The distance is refreshed twice a second (it changes slowly).
@@ -141,10 +147,11 @@ export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = fals
     const moving = air ? 0 : smoothstep(0.3, 8, v);
     // the scratch's grains come faster (and a little brighter) the faster you go
     const scratchRate = 0.65 + 0.55 * smoothstep(1, 15, v);
-    const grit = { gain: 0.285 * sf.ground * (1 - sf.rock) * moving, cutoff: 1800 + 2600 * smoothstep(2, 15, v), rate: scratchRate };
+    // (sf.ground is the ground's share with rock's already taken off: board.js lets rock win where both show)
+    const grit = { gain: 0.285 * sf.ground * moving, cutoff: 1800 + 2600 * smoothstep(2, 15, v), rate: scratchRate };
     const grind = 0.6 * sf.rock * moving;
     // stones catching the base: often on rock, a pebble now and then on ground
-    const rate = (9 * sf.rock + 2.5 * sf.ground * (1 - sf.rock)) * smoothstep(0.5, 6, v) * (air ? 0 : 1);
+    const rate = (9 * sf.rock + 2.5 * sf.ground) * smoothstep(0.5, 6, v) * (air ? 0 : 1);
     const clack = rate > 0 && rng() < rate * dt ? (sf.rock > 0.5 ? 0.5 : 0.25) + 0.5 * rng() : 0;
 
     // an ollie loading: the snow squeaks and crunches under the pressed board, rising as it loads; the pop: a snap

@@ -36,9 +36,18 @@ export function createRider(look) {
 
   // knee-deep snow: the board rides under the surface, deeper when slow, planing up a little at speed;
   // out of it in the air (eased, so a landing sinks in)
+  // a fall, as place() last made it: turned by -angle about `axis`, its middle moved from `o` to `p` (for the eyes)
+  const fall = { o: new THREE.Vector3(), p: new THREE.Vector3(), axis: new THREE.Vector3(), angle: 0, down: 0 };
+  const tipQ = new THREE.Quaternion(), bodyUp = new THREE.Vector3();
+  let firstPerson = false;
+  const HEAD_OVER = 0.15; // m: the head is this much further from the middle than the board is
+  const EYES_DROP = 0.85; // m
   let sink = 0;
   const SINK = 0.4; // m at walking pace
+  const LIE = 0.13; // m: lying flat after a fall, the figure's middle over the snow (half the board's width)
   function place(s, dt, snap = false) {
+    // put there (a restart, another run): nothing left of the air or the turn before, and already at rest
+    if (snap) { tricks.reset(); poser.settle(s); }
     const view = tricks.update(s, snap ? 0 : dt);
     const deep = s.surface?.deep || 0;
     const sinkTo = s.airborne ? 0 : SINK * deep * (1 - 0.45 * THREE.MathUtils.smoothstep(s.speed, 3, 12));
@@ -52,10 +61,32 @@ export function createRider(look) {
     right.crossVectors(nose, riderUp).normalize();
     basis.makeBasis(right, riderUp, back.copy(nose).negate());
     group.quaternion.setFromRotationMatrix(basis);
+    const pose = poser.update(s, snap ? 0 : dt);
     // roll onto the edge: toeside (+) puts the toe side down, rider leans into the turn
     roll.setFromAxisAngle(zAxis, -s.edgeAngle);
     group.quaternion.multiply(roll);
     group.position.set(s.position.x, s.position.y - sink, s.position.z);
+    // a fall: the whole figure, stiff as it stands, goes over about its middle with the board as the axle: flat on
+    // the snow at a quarter turn, on over the head and round again when it fell at speed (board.js fallRoll),
+    // its middle down on the snow when flat and up again as it stands on end. Getting up: the quarter turn back.
+    // No pose for it: a posed sit or sprawl did not look like a person (your call)
+    const over = s.fallen ? (s.fallRoll ?? pose.downSide * Math.PI / 2) : pose.downSide * (Math.PI / 2) * pose.down;
+    fall.angle = over; fall.down = pose.down; fall.axis.copy(back);
+    // (through the eyes the tumbling body would go through the camera: not drawn while it is down)
+    group.visible = !(firstPerson && pose.down > 0.25);
+    if (over !== 0) {
+      const c = Math.cos(over), end = c >= 0 ? PIVOT : PIVOT + HEAD_OVER; // (on its head: the helmet on the snow, not in it)
+      bodyUp.set(0, 1, 0).applyQuaternion(group.quaternion);
+      fall.o.copy(group.position).addScaledVector(bodyUp, PIVOT);                          // its middle, standing
+      // ...and now, over the same spot: still standing, where it stands (along the body as it leans on its edge:
+      // straight up from the board instead, the figure was lifted and pushed aside in every carve after a
+      // fall); flat, LIE over the snow; on its head, a body's half length over it
+      if (c > 0) fall.p.copy(group.position).addScaledVector(bodyUp, PIVOT * c).addScaledVector(riderUp, LIE * (1 - c));
+      else fall.p.copy(group.position).addScaledVector(riderUp, LIE + (end - LIE) * -c);
+      tipQ.setFromAxisAngle(back, -over);
+      group.quaternion.premultiply(tipQ);
+      group.position.copy(fall.p).add(off.copy(bodyUp).multiplyScalar(-PIVOT).applyQuaternion(tipQ));
+    }
     // a flip: the whole body turned about its middle
     flipQ.setFromAxisAngle(flipAxis.set(view.flipAxis.x, view.flipAxis.y, view.flipAxis.z), view.flip);
     flipInv.copy(flipQ).invert();
@@ -65,7 +96,6 @@ export function createRider(look) {
     // sunk in deep snow, the board planes nose-up: pitched about its middle so the nose (0.78 m ahead,
     // 5 cm of rise, the model 3 cm up) stays ~6 cm over the snow; the tail goes deeper (boots are buried)
     model.setNoseUp(Math.asin(THREE.MathUtils.clamp((sink - 0.03 - 0.05 + 0.06) / 0.78, 0, 0.56)));
-    const pose = poser.update(s, snap ? 0.1 : dt);
     model.apply(pose);
     skinned?.apply(pose);
   }
@@ -77,15 +107,20 @@ export function createRider(look) {
     group.updateMatrixWorld(true);
     (skinned ? skinned.head : model.head).getWorldPosition(out);
     out.sub(pivot).applyQuaternion(flipInv).add(pivot);
+    // down after a fall, the eyes don't lie in the snow with the head (they went under it where the ground rose):
+    // where they would be standing, EYES_DROP lower, so the view sinks and stays level, over the snow
+    if (fall.angle !== 0) out.sub(fall.p).applyAxisAngle(fall.axis, fall.angle).add(fall.o);
+    if (fall.down > 0) out.addScaledVector(riderUp, -EYES_DROP * fall.down);
     out.y += skinned ? 0.1 : 0.12;
     if (forward) out.addScaledVector(forward, 0.2);
     return out;
   }
   // moves a camera position {x,y,z} out of the shoulders, arms and chest (a tight toeside turn
   // otherwise swings them through the camera: a flash of jacket)
-  function clearOfBody(p) { return skinned ? keepClear(p, skinned.bodyCapsules()) : p; }
+  function clearOfBody(p) { return skinned && group.visible ? keepClear(p, skinned.bodyCapsules()) : p; } // (not drawn: nothing to keep clear of)
   // first person: no head (helmet, goggles) flashing at the edge of the view; its shadow stays
   function setFirstPerson(on) {
+    firstPerson = !!on;
     headVisible = !on;
     model.setHeadVisible(headVisible);
     skinned?.setHeadVisible(headVisible);

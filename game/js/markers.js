@@ -1,7 +1,8 @@
 // Piste marker poles and lifts: what you steer by (no HUD). Resort-agnostic; positions come
 // from markers-place.js (pure, tested), shapes are built here.
 //
-// createMarkers({ resort, terrain, look }) -> { object3d, stats, finishLine, finishLines, update(time, camera) }
+// createMarkers({ resort, terrain, look }) -> { object3d, stats, finishLine, finishLines, solids, update(time, camera) }
+//   (solids: { towers, stations }: the lifts' towers and stations on the ground, for obstacles.js)
 //   (finishLines: each run's line by its osm_way; finishLine: the first run's)
 //   poles: 2 m, in the piste colour with a white band near the top, every ~30 m on both edges.
 //   lifts: chair lifts get towers (one per OSM point between the ends), crossarm, two sagging
@@ -13,7 +14,7 @@
 //   signs: a red plate with the run's name and an arrow on a post before each fork (placeSigns).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { placePoles, liftSupports, finishLine, placeSigns } from './markers-place.js';
+import { placePoles, liftSupports, finishLine, placeSigns, liftSolids } from './markers-place.js';
 import { createLiftLoop } from './lift-loop.js';
 import { createChairs } from './chairs.js';
 
@@ -118,6 +119,7 @@ export function createMarkers({ resort, terrain, look }) {
   }
 
   const loops = [];
+  const solids = { towers: [], stations: [] }; // what a rider can run into (obstacles.js)
   for (const lift of resort.lifts || []) {
     const S = liftSupports(lift, heightAt);
     const rot = yaw(S.dir.x, S.dir.z), side = { x: S.dir.z, z: -S.dir.x }; // side: right of the way up
@@ -140,12 +142,14 @@ export function createMarkers({ resort, terrain, look }) {
     const sag = chair ? CHAIR.sag : DRAG.sag;
     // attach points along the line: stations at cable height too
     const sup = S.all.map((t) => ({ x: t.x, y: t.y + H, z: t.z }));
-    for (const t of S.towers) {
-      towerParts.push(place(towerGeo(H, chair ? 0.38 : 0.22), t.x, t.y - 0.5, t.z, rot));
+    const solid = liftSolids(lift, S, { arm: CHAIR.arm });
+    solids.towers.push(...solid.towers); solids.stations.push(...solid.stations);
+    S.towers.forEach((t, i) => {
+      towerParts.push(place(towerGeo(H, solid.towers[i].r), t.x, t.y - 0.5, t.z, rot));
       const arm = box(chair ? 2 * CHAIR.arm + 0.6 : 1.6, 0.35, 0.35);
       armParts.push(place(arm, t.x, t.y + H - 0.1, t.z, rot)); // box x = across the line
       stats.towers++;
-    }
+    });
     // cables: two strands for chairs (up on the right, down on the left), one for drag lifts
     const offsets = chair ? [CHAIR.arm, -CHAIR.arm] : [0];
     for (const off of offsets) {
@@ -156,8 +160,7 @@ export function createMarkers({ resort, terrain, look }) {
     if (chair) loops.push(createLiftLoop(sup, { arm: CHAIR.arm, sag, spacing: CHAIR.spacing, speed: CHAIR.speed, seed: loops.length + 1 }));
     // stations: a low building at each end, set back along the line, the bullwheel at cable height
     S.stations.forEach((st, k) => {
-      const back = k === 0 ? -1 : 1, len = chair ? 12 : 6, wid = chair ? 2 * CHAIR.arm + 3 : 4, hgt = chair ? 4.5 : 3;
-      const cx = st.x + S.dir.x * back * len * 0.35, cz = st.z + S.dir.z * back * len * 0.35;
+      const { x: cx, z: cz, len, wid, hgt } = solid.stations[k];
       const base = Math.min(st.y, heightAt(cx, cz)) - 1;
       wallParts.push(place(box(wid, hgt + 1, len), cx, base + (hgt + 1) / 2, cz, rot));
       roofParts.push(place(box(wid + 1.2, 0.4, len + 1.2), cx, base + hgt + 1.2, cz, rot));
@@ -288,7 +291,7 @@ export function createMarkers({ resort, terrain, look }) {
 
   // time: seconds, any clock (the lifts keep running through the intro and pauses); camera: for culling people
   const firstRun = (resort.manifest.runs || [resort.manifest.run])[0];
-  return { object3d: group, stats, finishLine: finishLines[firstRun.osm_way], finishLines, update: (time, camera) => chairs.update(time, camera) };
+  return { object3d: group, stats, finishLine: finishLines[firstRun.osm_way], finishLines, solids, update: (time, camera) => chairs.update(time, camera) };
 }
 
 // ---------- textures (drawn in code; fonts may arrive after the first draw) ----------

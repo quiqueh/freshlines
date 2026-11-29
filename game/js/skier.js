@@ -202,9 +202,18 @@ export function createSkier(look) {
   const flipQ = new THREE.Quaternion(), flipInv = new THREE.Quaternion(), flipAxis = new THREE.Vector3();
   const pivot = new THREE.Vector3(), off = new THREE.Vector3();
 
+  // a fall, as place() last made it: turned by -angle about `axis`, its middle moved from `o` to `p` (for the eyes)
+  const fall = { o: new THREE.Vector3(), p: new THREE.Vector3(), axis: new THREE.Vector3(), angle: 0, down: 0 };
+  const tipQ = new THREE.Quaternion(), bodyUp = new THREE.Vector3();
+  let firstPerson = false;
+  const HEAD_OVER = 0.15; // m: the head is this much further from the middle than the board is
+  const EYES_DROP = 0.85; // m
   let sink = 0;
+  const LIE = 0.16; // m: lying flat after a fall, the figure's middle over the snow
   const SINK = 0.35; // m at walking pace in knee-deep snow (skis sink a little less than a board floats... about the same)
   function place(s, dt, snap = false) {
+    // put there (a restart, another run): nothing left of the air or the turn before, and already at rest
+    if (snap) { tricks.reset(); poser.settle(s); }
     const view = tricks.update(s, snap ? 0 : dt);
     const deep = s.surface?.deep || 0;
     const sinkTo = s.airborne ? 0 : SINK * deep * (1 - 0.45 * THREE.MathUtils.smoothstep(s.speed, 3, 12));
@@ -217,11 +226,33 @@ export function createSkier(look) {
     right.crossVectors(nose, riderUp).normalize();
     basis.makeBasis(right, riderUp, back.copy(nose).negate());
     group.quaternion.setFromRotationMatrix(basis);
+    const pose = poser.update(s, snap ? 0 : dt);
     roll.setFromAxisAngle(zAxis, -s.edgeAngle); // the skier leans into the turn with the skis
     group.quaternion.multiply(roll);
     // 2 cm up: the skis lie on a plane through the boots, the snow under their ends curves (a ski would
     // flex); without this a ski's front half could dip just under the snow on a concave slope
     group.position.set(s.position.x, s.position.y - sink + 0.02, s.position.z);
+    // a fall: the whole figure, stiff as it stands, goes over about its middle with the skis as the axle: flat on
+    // the snow at a quarter turn, on over the head and round again when it fell at speed (board.js fallRoll),
+    // its middle down on the snow when flat and up again as it stands on end. Getting up: the quarter turn back.
+    // No pose for it: a posed sit or sprawl did not look like a person (your call)
+    const over = s.fallen ? (s.fallRoll ?? pose.downSide * Math.PI / 2) : pose.downSide * (Math.PI / 2) * pose.down;
+    fall.angle = over; fall.down = pose.down; fall.axis.copy(back);
+    // (through the eyes the tumbling body would go through the camera: not drawn while it is down)
+    group.visible = !(firstPerson && pose.down > 0.25);
+    if (over !== 0) {
+      const c = Math.cos(over), end = c >= 0 ? PIVOT : PIVOT + HEAD_OVER; // (on its head: the helmet on the snow, not in it)
+      bodyUp.set(0, 1, 0).applyQuaternion(group.quaternion);
+      fall.o.copy(group.position).addScaledVector(bodyUp, PIVOT);                          // its middle, standing
+      // ...and now, over the same spot: still standing, where it stands (along the body as it leans on its edge:
+      // straight up from the board instead, the figure was lifted and pushed aside in every carve after a
+      // fall); flat, LIE over the snow; on its head, a body's half length over it
+      if (c > 0) fall.p.copy(group.position).addScaledVector(bodyUp, PIVOT * c).addScaledVector(riderUp, LIE * (1 - c));
+      else fall.p.copy(group.position).addScaledVector(riderUp, LIE + (end - LIE) * -c);
+      tipQ.setFromAxisAngle(back, -over);
+      group.quaternion.premultiply(tipQ);
+      group.position.copy(fall.p).add(off.copy(bodyUp).multiplyScalar(-PIVOT).applyQuaternion(tipQ));
+    }
     // a flip: the whole skier turned about the middle
     flipQ.setFromAxisAngle(flipAxis.set(view.flipAxis.x, view.flipAxis.y, view.flipAxis.z), view.flip);
     flipInv.copy(flipQ).invert();
@@ -229,7 +260,6 @@ export function createSkier(look) {
     group.quaternion.premultiply(flipQ);
     group.position.copy(pivot).add(off.copy(riderUp).multiplyScalar(-PIVOT).applyQuaternion(flipQ));
 
-    const pose = poser.update(s, snap ? 0.1 : dt);
     // sunk in deep snow, the tips plane up: each ski pitched about the boot so its nose (~0.9 m ahead,
     // 6.5 cm of rocker) stays ~6 cm over the snow (it shows a little in first person, also where the
     // ground ahead rises a bit); the tail goes deeper instead
@@ -275,12 +305,16 @@ export function createSkier(look) {
     if (skinned) skinned.head.getWorldPosition(out);
     else out.set(0, 1.6, 0).applyMatrix4(group.matrixWorld);
     out.sub(pivot).applyQuaternion(flipInv).add(pivot); // where the head would be without the flip (flipView turns the view after)
+    // down after a fall, the eyes don't lie in the snow with the head (they went under it where the ground rose):
+    // where they would be standing, EYES_DROP lower, so the view sinks and stays level, over the snow
+    if (fall.angle !== 0) out.sub(fall.p).applyAxisAngle(fall.axis, fall.angle).add(fall.o);
+    if (fall.down > 0) out.addScaledVector(riderUp, -EYES_DROP * fall.down);
     out.y += 0.1;
     if (forward) out.addScaledVector(forward, 0.2);
     return out;
   }
-  function clearOfBody(p) { return skinned ? keepClear(p, skinned.bodyCapsules()) : p; }
-  function setFirstPerson(on) { headVisible = !on; skinned?.setHeadVisible(headVisible); }
+  function clearOfBody(p) { return skinned && group.visible ? keepClear(p, skinned.bodyCapsules()) : p; } // (not drawn: nothing to keep clear of)
+  function setFirstPerson(on) { firstPerson = !!on; headVisible = !on; skinned?.setHeadVisible(headVisible); }
 
   // first person: the view turns with a flip as the body does, about the same middle (p a point, dirs directions; in place)
   function flipView(p, ...dirs) {

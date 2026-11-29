@@ -1,7 +1,9 @@
 // Rider input: Gamepad API (standard mapping) with keyboard fallback. Browser only.
 //
-// poll() -> { edge: -1 heelside .. +1 toeside, brake: 0..1, crouch: 0..1, jump: boolean, push: 0 | 1,
-//            flip: -1 back .. +1 forward }
+// poll(dt) -> { edge: -1 heelside .. +1 toeside, brake: 0..1, crouch: 0..1, jump: boolean, push: 0 | 1,
+//              flip: -1 back .. +1 forward }
+//   dt: s the key ramps move on by (the game: one physics step, so every step gets a fresh sample);
+//   left out: the time since the last poll
 //
 // Gamepad (standard mapping): left stick X -> edge, B or LT -> brake,
 // RT or left stick down -> crouch, A -> jump, left stick up -> push (skate).
@@ -53,6 +55,9 @@ export function createInput() {
 
   window.addEventListener('keydown', (e) => {
     if (!HANDLED.has(e.code)) return;
+    // Space on a button that has the keyboard (Tab took it there) presses that button: it isn't a jump, and
+    // stopping it here left Space dead on the screens' choices (Enter worked)
+    if (e.code === 'Space' && e.target instanceof HTMLButtonElement) return;
     e.preventDefault(); // arrows/space would scroll the page
     down.add(e.code);
   });
@@ -80,9 +85,9 @@ export function createInput() {
     return !!b && (typeof b === 'object' ? b.pressed : b > 0.5);
   };
 
-  function poll() {
+  function poll(dt) {
     const now = performance.now();
-    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+    if (!(dt >= 0)) dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
 
     // keyboard, ramped

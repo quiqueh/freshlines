@@ -2,7 +2,8 @@
 // so nothing snaps, and the name of the last trick for the ` readout. Pure JS, no imports: runs in Node.
 // The figures keep their riding poses: only the whole body turns with the trick.
 //
-// createTrickView() -> { update(state, dt) -> view, view }
+// createTrickView() -> { update(state, dt) -> view, view, reset() }
+//   reset(): upright at once (a restart: nothing left of the last air to ease out of)
 //   view: {
 //     flip, flipAxis   the body turned by `flip` rad about the world axis `flipAxis` (board.js), about its middle;
 //                      after a landing what's left of it eases back to upright
@@ -34,7 +35,8 @@ export function createTrickView() {
     wasAir = air;
     return v;
   }
-  return { update, view: v };
+  function reset() { v.flip = 0; v.flipAxis = { x: 1, y: 0, z: 0 }; v.viewYaw = 0; wasAir = false; }
+  return { update, view: v, reset };
 }
 
 const MULT = ['', '', 'double ', 'triple ', 'quad '];

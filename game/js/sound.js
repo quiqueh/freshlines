@@ -101,7 +101,9 @@ export function createSound({ context = null } = {}) {
       ctx = new AC();
     }
     if (!graph) build();
-    if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => {});
+    // not running: suspended (no key or tap yet, a tab left in the background) or, on an iPhone, 'interrupted'
+    // (a call, another app's sound): the next key or tap brings it back. (Only 'suspended' was looked for.)
+    if (ctx.state !== 'running' && ctx.resume) ctx.resume().catch(() => {});
     applyMaster();
   }
 

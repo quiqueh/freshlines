@@ -1,5 +1,5 @@
 // Board test page: procedural slope + board physics + input + chase camera.
-// Keys: ←/→ or A/D edge, ↓/S brake, ↑/W push, Space ollie, Shift crouch, R reset, ` debug readout.
+// Keys: ←/→ or A/D edge, ↓/S brake, ↑/W push, Space ollie, Shift crouch, R reset, F fall, ` debug readout.
 // ?flat: practice field for pushing instead of the slope (see flatHeight below).
 // ?ski: ride on skis (skis.js) as the skier (skier.js; brake: snowplough when slow, hockey stop fast).
 // ?park: a plain 16° slope with snowpark kickers (park-shapes.js): S on the left lane, M on the right, two of each.
@@ -192,6 +192,7 @@ function resetAll() {
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') resetAll();
+  if (e.code === 'KeyF' && !e.repeat) board.fall(); // to look at a fall: down, sliding, up again
   if (e.code === 'Backquote' || e.key === '`' || e.key === 'º') {
     showDebug = !showDebug;
     debugEl.style.display = showDebug ? 'block' : 'none';
@@ -264,6 +265,7 @@ renderer.setAnimationLoop(() => {
       `slip     ${(s.slip * 180 / Math.PI).toFixed(1)}°\n` +
       `airborne ${s.airborne ? 'yes' : 'no'}\n` +
       `pushing  ${s.pushing ? 'yes' : 'no'}\n` +
+      (s.fallen ? `down     ${s.fallTime.toFixed(1)} s\n` : '') +
       (SKI ? `plough   ${s.plough.toFixed(2)}\n` : '') +
       (lastJump && lastJump.t > 0.25 ? `last air ${lastJump.t.toFixed(2)} s, ${lastJump.dist.toFixed(1)} m\n` +
         `  off at  ${lastJump.kmh.toFixed(1)} km/h\n  landing like a ${lastJump.drop.toFixed(1)} m drop\n` : '') +
@@ -277,7 +279,7 @@ renderer.setAnimationLoop(() => {
 window.__boardTest = { board, input, terrain, camera, rider: riderObj, shot: null, hold, get lastInput() { return lastInput; } };
 
 // for shots of a trick: stops the physics and holds the board in the air (or down in the snow) 2.5 m over the
-// slope, in the pose given: { spin, flip, flipRate, spinRate, heading, air: false (on the snow), speed }; the camera
+// slope, in the pose given: { spin, flip, flipRate, spinRate, heading, air: false (on the snow), fallen, speed }; the camera
 // stays where `shot` puts it. hold(null) lets the physics run again (from where it is).
 const realStep = board.step;
 function hold(o) {
@@ -286,7 +288,7 @@ function hold(o) {
   const s = board.state, z = -10, sp = o.speed ?? 11;
   s.position.x = 0; s.position.z = z; s.position.y = heightAt(0, z) + (o.air === false ? 0 : 2.5);
   s.velocity.x = 0; s.velocity.y = 0; s.velocity.z = -sp; s.speed = sp;
-  s.airborne = o.air !== false;
+  s.airborne = o.air !== false; s.fallen = !!o.fallen;
   s.trick = s.airborne ? { spin: o.spin || 0, flip: o.flip || 0, air: 0.5 } : null;
   s.flip = o.flip || 0; s.flipAxis = { x: -1, y: 0, z: 0 }; // up × travel (north)
   s.spinRate = o.spinRate || 0; s.flipRate = o.flipRate || 0; s.heading = o.heading || 0; s.edgeAngle = 0;

@@ -35,43 +35,47 @@ export function createTracks({ terrain, look, softAt = null }) {
   const attr = new Float32Array(MAX_POINTS * 2 * 4); // u, v (m along), skid, powder
   const sideA = new Float32Array(MAX_POINTS * 2 * 2); // across-vector (x, z), for the sun-facing wall
   const depthA = new Float32Array(MAX_POINTS * 2);    // trough depth (m): where it's a hollow, trench.js draws it
+  const apartA = new Float32Array(MAX_POINTS * 2);    // skis: m from the strip's middle to each of the two lines
   const index = new Uint32Array(MAX_POINTS * 6);
   const geo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
   const aAttr = new THREE.BufferAttribute(attr, 4).setUsage(THREE.DynamicDrawUsage);
   const sAttr = new THREE.BufferAttribute(sideA, 2).setUsage(THREE.DynamicDrawUsage);
   const dAttr = new THREE.BufferAttribute(depthA, 1).setUsage(THREE.DynamicDrawUsage);
+  const apAttr = new THREE.BufferAttribute(apartA, 1).setUsage(THREE.DynamicDrawUsage);
   const idxAttr = new THREE.BufferAttribute(index, 1).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', posAttr);
   geo.setAttribute('aTrack', aAttr);
   geo.setAttribute('aSide', sAttr);
   geo.setAttribute('aDepth', dAttr);
+  geo.setAttribute('aApart', apAttr);
   geo.setIndex(idxAttr);
   geo.setDrawRange(0, 0);
 
   const mat = new THREE.ShaderMaterial({
     uniforms: { uSun: { value: look?.sunDirection ?? new THREE.Vector3(0, 1, 0) }, uTrench: { value: 1 }, uTwin: { value: 0 } },
     vertexShader: /* glsl */`
-      attribute vec4 aTrack; attribute vec2 aSide; attribute float aDepth;
-      varying vec4 vT; varying vec2 vSide; varying float vDist; varying float vDepth;
+      attribute vec4 aTrack; attribute vec2 aSide; attribute float aDepth; attribute float aApart;
+      varying vec4 vT; varying vec2 vSide; varying float vDist; varying float vDepth; varying float vApart;
       void main() {
-        vT = aTrack; vSide = aSide; vDepth = aDepth;
+        vT = aTrack; vSide = aSide; vDepth = aDepth; vApart = aApart;
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vDist = distance(wp.xyz, cameraPosition);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: /* glsl */`
       uniform vec3 uSun; uniform float uTrench; uniform float uTwin;
-      varying vec4 vT; varying vec2 vSide; varying float vDist; varying float vDepth;
+      varying vec4 vT; varying vec2 vSide; varying float vDist; varying float vDepth; varying float vApart;
       float hash(float n) { return fract(sin(n) * 43758.5453); }
       void main() {
         float u = vT.x, along = vT.y, skid = vT.z, powder = vT.w;
         float c0 = u * 2.0 - 1.0;                      // -1 .. 1 across the strip
-        // skis: the carve's cut is two thin lines ~30 cm apart, whatever the strip's width (it widens in a
-        // skid; vSide carries the width in its length); c is measured within each line. A skid is still
-        // one wide scrape. The two shades blend, never the layouts
+        // skis: the carve's cut is two thin lines, each where its ski runs on the snow (vApart m from the
+        // middle: close together riding flat, far apart leaning into a carve), whatever the strip's width (it
+        // widens in a skid; vSide carries the width in its length); c is measured within each line. A skid is
+        // still one wide scrape. The two shades blend, never the layouts
         float halfW = 0.5 * max(length(vSide), 0.2);
-        float c = uTwin > 0.5 ? (c0 - sign(c0) * 0.17 / halfW) / (0.055 / halfW) : c0;
+        float c = uTwin > 0.5 ? (c0 - sign(c0) * vApart / halfW) / (0.055 / halfW) : c0;
         // which wall of the cut faces the sun: the strip's side vector against the sun (horizontal)
         float sunSide = dot(normalize(vSide), normalize(uSun.xz + 1e-4));
         // carve: narrow V; the wall away from the sun in shade, a dark line at the bottom
@@ -122,6 +126,7 @@ export function createTracks({ terrain, look, softAt = null }) {
       attr[i * 4] = k; attr[i * 4 + 1] = along; attr[i * 4 + 2] = p.skid; attr[i * 4 + 3] = p.powder;
       sideA[i * 2] = p.sx * p.width; sideA[i * 2 + 1] = p.sz * p.width; // direction (normalized in the shader) and width
       depthA[i] = p.depth || 0;
+      apartA[i] = p.apart || 0;
     }
     // quad from the previous slot to this one, unless this point starts a new line
     const prev = (slot - 1 + MAX_POINTS) % MAX_POINTS, o = slot * 6;
@@ -134,6 +139,7 @@ export function createTracks({ terrain, look, softAt = null }) {
     aAttr.addUpdateRange(slot * 8, 8); aAttr.needsUpdate = true;
     sAttr.addUpdateRange(slot * 4, 4); sAttr.needsUpdate = true;
     dAttr.addUpdateRange(slot * 2, 2); dAttr.needsUpdate = true;
+    apAttr.addUpdateRange(slot * 2, 2); apAttr.needsUpdate = true;
     trench.add(p, slot, n > 0 && !p.gap);
     idxAttr.addUpdateRange(o, 6); idxAttr.needsUpdate = true;
     n++;

@@ -91,14 +91,32 @@ export function liftSupports(lift, heightAt) {
   };
 }
 
+// What stands solid on the ground along a lift: its towers (round) and its two stations (a low building at each
+// end, set back along the line). markers.js builds them from this and obstacles.js lets a rider run into them.
+// S: liftSupports(lift, heightAt); arm: m from the line to each cable of a chairlift
+// -> { chair, towers: [{ x, z, r }], stations: [{ x, z, len, wid, hgt, dx, dz }] } (len along the line (dx, dz))
+// A magic carpet (a strip on the snow) and a rope tow (low thin posts) have nothing to run into.
+export function liftSolids(lift, S, { arm = 2.6 } = {}) {
+  if (lift.type === 'magic_carpet' || lift.type === 'rope_tow') return { chair: false, towers: [], stations: [] };
+  const chair = lift.type === 'chair_lift' || lift.type === 'mixed_lift' || lift.type === 'gondola';
+  const towers = S.towers.map((t) => ({ x: t.x, z: t.z, r: chair ? 0.38 : 0.22 }));
+  const len = chair ? 12 : 6, wid = chair ? 2 * arm + 3 : 4, hgt = chair ? 4.5 : 3;
+  const stations = S.stations.map((st, k) => {
+    const back = k === 0 ? -1 : 1; // the bottom one back down the line, the top one on up it
+    return { x: st.x + S.dir.x * back * len * 0.35, z: st.z + S.dir.z * back * len * 0.35, len, wid, hgt, dx: S.dir.x, dz: S.dir.z };
+  });
+  return { chair, towers, stations };
+}
+
 // ---------- finish line and piste signs ----------
 
 // Groomed half-width to one side of (cx, cz) along unit (dx, dz): walk out until the piste mask
-// drops below 0.5. Fallback when the centre isn't on the mask (or outside it).
-export function edgeDistance(cx, cz, dx, dz, pisteAt, { max = 45, step = 1, fallback = 15 } = {}) {
+// drops below 0.5. `fallback` when the centre isn't on the mask; `beyond` when the groomed snow goes on
+// past `max` (a wide slope, pistes joining).
+export function edgeDistance(cx, cz, dx, dz, pisteAt, { max = 45, step = 1, fallback = 15, beyond = fallback } = {}) {
   if (pisteAt(cx, cz) < 0.5) return fallback;
   for (let s = step; s <= max; s += step) if (pisteAt(cx + dx * s, cz + dz * s) < 0.5) return s - step / 2;
-  return fallback;
+  return beyond;
 }
 
 // Run line helpers: points [[x, y, z], ...] top -> bottom.
@@ -119,9 +137,13 @@ function runSamples(points, every) {
 const at = (samples, d) => samples.reduce((best, s) => (Math.abs(s.d - d) < Math.abs(best.d - d) ? s : best), samples[0]);
 
 // Finish line: across the run at the finish point, perpendicular to the run, from groomed edge to
-// groomed edge plus `margin` either side (so riding a bit wide still crosses it).
+// groomed edge plus `margin` either side (so riding a bit wide still crosses it): a-b, what counts. Its
+// edges are looked for up to `reach` m out. The posts (the gate with the banner) stand at the groomed edges
+// too where those are within 45 m, and 15 m out on a wider side: a gate on the run, not a banner right
+// across a wide finish (85 m at Ticolet, its low post 16 m tall). The line used to end with the gate: on a
+// wide finish, riding down the far side never finished the run.
 // Returns { a, b, posts: [left, right], dir: {x, z} (run direction), center }.
-export function finishLine(runPoints, finish, { pisteAt, margin = 25 } = {}) {
+export function finishLine(runPoints, finish, { pisteAt, margin = 25, reach = 150 } = {}) {
   const S = runSamples(runPoints, 2);
   let best = S[0], bd = Infinity;
   for (const s of S) { const d = Math.hypot(s.x - finish.x, s.z - finish.z); if (d < bd) { bd = d; best = s; } }
@@ -129,11 +151,13 @@ export function finishLine(runPoints, finish, { pisteAt, margin = 25 } = {}) {
   const a0 = at(S, best.d - 10), a1 = at(S, best.d + 10);
   let tx = a1.x - a0.x, tz = a1.z - a0.z; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
   const rx = -tz, rz = tx; // right of the direction of travel
-  const wr = edgeDistance(finish.x, finish.z, rx, rz, pisteAt), wl = edgeDistance(finish.x, finish.z, -rx, -rz, pisteAt);
+  const wr = edgeDistance(finish.x, finish.z, rx, rz, pisteAt), wl = edgeDistance(finish.x, finish.z, -rx, -rz, pisteAt); // the gate
+  const far = { max: reach, beyond: reach };
+  const er = edgeDistance(finish.x, finish.z, rx, rz, pisteAt, far), el = edgeDistance(finish.x, finish.z, -rx, -rz, pisteAt, far); // the snow
   return {
     center: { x: finish.x, z: finish.z }, dir: { x: tx, z: tz },
-    a: { x: finish.x - rx * (wl + margin), z: finish.z - rz * (wl + margin) },
-    b: { x: finish.x + rx * (wr + margin), z: finish.z + rz * (wr + margin) },
+    a: { x: finish.x - rx * (el + margin), z: finish.z - rz * (el + margin) },
+    b: { x: finish.x + rx * (er + margin), z: finish.z + rz * (er + margin) },
     posts: [{ x: finish.x - rx * wl, z: finish.z - rz * wl }, { x: finish.x + rx * wr, z: finish.z + rz * wr }],
   };
 }
@@ -152,7 +176,10 @@ export function crossedLine(p0, p1, line) {
 // Piste signs for the run: one near the start, and one `before` metres ahead of every place where
 // another piste comes within `contact` metres of the run (a fork or a junction), at least `minGap`
 // metres apart. Each sign stands just outside the run's right-hand groomed edge, facing riders
-// coming down, with an arrow for where the run goes next: -1 left, 0 straight, 1 right.
+// coming down, with an arrow for where the run goes next: -1 left, 0 straight, 1 right. Where the groomed
+// snow goes on to the right (pistes joining) it stands outside the left-hand edge instead; in the open middle
+// of a wide junction, on the snow 15 m to the right, as a signpost at a fork does.
+// Each: { x, z, d, junction, arrow, facing, side: 1 right | -1 left of the run's line, out: m from it }
 export function placeSigns(run, pistes, { pisteAt, start = 45, before = 30, contact = 25, minGap = 150, finishD = Infinity } = {}) {
   const S = runSamples(run.points, 10);
   const others = pistes.filter((p) => p.osm_id !== run.osm_id);
@@ -188,8 +215,12 @@ export function placeSigns(run, pistes, { pisteAt, start = 45, before = 30, cont
     const turn = Math.atan2(Math.sin(h1 - h0), Math.cos(h1 - h0)); // + = clockwise = to the right
     const arrow = turn > 0.35 ? 1 : turn < -0.35 ? -1 : 0;
     const rx = -s.tz, rz = s.tx;
-    const w = edgeDistance(s.x, s.z, rx, rz, pisteAt) + 2;
-    signs.push({ x: s.x + rx * w, z: s.z + rz * w, d: ds, junction: dj, arrow, facing: Math.atan2(-s.tx, -s.tz) });
+    const wr = edgeDistance(s.x, s.z, rx, rz, pisteAt, { beyond: Infinity }), wl = edgeDistance(s.x, s.z, -rx, -rz, pisteAt, { beyond: Infinity });
+    // right-hand edge, else left-hand edge: the first where the sign's own spot is off the groomed snow (an
+    // edge can be a thin seam with the next piste's snow right behind it); else the open middle
+    const spots = [[1, wr + 2], [-1, wl + 2]].filter(([sd, o]) => o < Infinity && pisteAt(s.x + sd * rx * o, s.z + sd * rz * o) < 0.5);
+    const [side, out] = spots[0] || [1, (wr < Infinity ? wr : 15) + 2];
+    signs.push({ x: s.x + side * rx * out, z: s.z + side * rz * out, d: ds, junction: dj, arrow, facing: Math.atan2(-s.tx, -s.tz), side, out });
   }
   return signs;
 }
