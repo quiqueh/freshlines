@@ -34,7 +34,7 @@ import { createRider, createChaseCam, createFirstPersonCam } from './rider.js';
 import { createSkier } from './skier.js';
 import { trickName } from './trick-view.js';
 import { FEATURES } from './features.js';
-import { createRoute, spawnOnRoute } from './route.js';
+import { createRoute, spawnOnRoute, runLine } from './route.js';
 import { createAutopilot } from './autopilot.js';
 import { createTrees } from './trees.js';
 import { createMarkers } from './markers.js';
@@ -130,7 +130,7 @@ trees.setVisible(TREES);
 scene.add(trees.object3d);
 const markers = createMarkers({ resort, terrain, look });
 scene.add(markers.object3d);
-const boulders = createBoulders({ terrain, look });
+const boulders = createBoulders({ terrain, look, keepOut: markers.solids });
 scene.add(boulders.object3d);
 // falls: how often you fall, Real / Rare / Never (start and pause screens; remembered; ?falls=real|rare|never).
 // Bad landings (board.js params.falls) and running into a tree, a stone, a lift tower or a lift station
@@ -182,8 +182,8 @@ camera.updateProjectionMatrix();
 // the chosen run's line: where you start, where it finishes, the autopilot's route
 let route = null, spawn = null, finish = null, pilot = null;
 function followRun() {
-  const runLine = resort.pistes.find((p) => p.osm_id === M.run.osm_way);
-  route = runLine ? createRoute(runLine.points) : null;
+  const line = runLine(M.run, resort.pistes);
+  route = line ? createRoute(line.points) : null;
   // a little way down from the run's start (a package may start a run partway down its line)
   spawn = route ? spawnOnRoute(route, route.project(M.run.start.x, M.run.start.z).d + 30) : M.run.start;
   finish = M.run.finish;

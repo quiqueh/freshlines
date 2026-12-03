@@ -6,7 +6,9 @@
 //   (finishLines: each run's line by its osm_way; finishLine: the first run's)
 //   poles: 2 m, in the piste colour with a white band near the top, every ~30 m on both edges.
 //   lifts: chair lifts get towers (one per OSM point between the ends), crossarm, two sagging
-//   cables, chairs every ~40 m going round the loop (chairs.js) and a simple station at each end; drag lifts and platters
+//   cables, chairs every ~40 m going round the loop (chairs.js) and a simple station at each end; gondolas the
+//   same with taller towers and eight-seat cabins (cabins.js), detachable: 5 m/s on the cable, walking pace
+//   through the stations, the cable low there so the cabins come down to the platform; drag lifts and platters
 //   get smaller single-cable towers; rope tows low posts; magic carpets a strip on the snow.
 //   finish (every run): a line across the run (markers-place.js finishLine), two posts at the groomed edges with
 //   an "RVRSO Resort" banner between them and a faint blue dye line in the snow. finishLine is
@@ -14,9 +16,11 @@
 //   signs: a red plate with the run's name and an arrow on a post before each fork (placeSigns).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { placePoles, liftSupports, finishLine, placeSigns, liftSolids } from './markers-place.js';
+import { placePoles, liftSupports, finishLine, placeSigns, liftSolids, prepareLifts, GONDOLA } from './markers-place.js';
 import { createLiftLoop } from './lift-loop.js';
 import { createChairs } from './chairs.js';
+import { createCabins } from './cabins.js';
+import { runLine } from './route.js';
 
 const LOGO_URL = new URL('../assets/rvrso-logo.png', import.meta.url).href;
 const LOGO2_URL = new URL('../assets/freshlines-logo.jpg', import.meta.url).href;
@@ -88,7 +92,10 @@ export function createMarkers({ resort, terrain, look }) {
   const roof = atm(new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.7 }));
   const seat = atm(new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.6 }));
   const belt = atm(new THREE.MeshStandardMaterial({ color: 0x222428, roughness: 0.9 }));
+  const pale = atm(new THREE.MeshStandardMaterial({ color: 0xd5d8db, roughness: 0.6 }));
+  const darkGlass = atm(new THREE.MeshStandardMaterial({ color: 0x23272c, metalness: 0.1, roughness: 0.08 }));
   const towerParts = [], armParts = [], wallParts = [], roofParts = [], beltParts = [];
+  const padParts = [], plinthParts = [], fasciaParts = [], paleParts = [], glassParts = []; // gondola stations (non-indexed pieces)
   const cableVerts = [];
 
   // unit pieces
@@ -106,6 +113,70 @@ export function createMarkers({ resort, terrain, look }) {
     g.applyMatrix4(m4.compose(p.set(x, y, z), q.setFromAxisAngle(up, rotY), s.set(1, 1, 1)));
     return g;
   };
+  // a beam from a to b ({x, y, z}), w wide and h high
+  const beam = (a, b, w, h) => {
+    const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z), L = d.length();
+    const g = box(w, h, L);
+    return g.applyMatrix4(m4.compose(p.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2),
+      q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.normalize()), s.set(1, 1, 1)));
+  };
+  // a gondola station's plan, in its own frame (+z out past the wheel, x across, the wheel at 0): from `back` m
+  // in to `front` m out, `w` wide, the outer end round (a half circle round the wheel) unless it meets another
+  const plan = (front, back, w, round, grow = 0) => {
+    const sh = new THREE.Shape(), x = w / 2 + grow, f = front + grow, b = back + grow; // shape y = -z
+    sh.moveTo(-x, b); sh.lineTo(x, b);
+    if (round) { sh.lineTo(x, -(f - x)); sh.absarc(0, -(f - x), x, 0, -Math.PI, true); }
+    else { sh.lineTo(x, -f); sh.lineTo(-x, -f); }
+    sh.lineTo(-x, b);
+    return sh;
+  };
+  const slab = (shape, y0, h) => {
+    const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false, curveSegments: 10 });
+    return g.rotateX(-Math.PI / 2).translate(0, y0, 0); // shape y -> -z: back at -z, front at +z
+  };
+  // A gondola station (cf. La Molina's): a dark platform at the cabins' floor, steel posts, a roof over the
+  // whole slowing stretch and round the wheel; the bottom one (the drive) a dark band round the roof and a glazed
+  // drum over the wheel, the others a pale canopy. The cabins ride a rail under the roof, the cable at the wheel.
+  function gondolaStation(st, k, sol, outYaw, lift) {
+    const G = GONDOLA, w = G.wid, front = sol.front, back = sol.back, round = !lift.joined?.[k];
+    const ox = Math.sin(outYaw), oz = Math.cos(outYaw), ax = oz, az = -ox; // out along the line, across
+    const at = (u, v) => ({ x: st.x + ax * u + ox * v, z: st.z + az * u + oz * v }); // u across, v out
+    let low = st.y;
+    for (let v = -back; v <= front; v += 2) for (let u = -w / 2; u <= w / 2; u += 2) { const q2 = at(u, v); low = Math.min(low, heightAt(q2.x, q2.z)); }
+    const top = st.y + G.platform, roofY = st.y + G.roof;
+    plinthParts.push(place(slab(plan(front, back, w, round), low - 1.5, top - 0.12 - (low - 1.5)), st.x, 0, st.z, outYaw)); // concrete
+    padParts.push(place(slab(plan(front, back, w, round), top - 0.12, 0.12), st.x, 0, st.z, outYaw));                       // the mats
+    // posts down each side and round the end
+    const posts = [];
+    for (const v of [-back + 0.6, -back / 2, front - (round ? w / 2 : 0.6)]) for (const u of [-w / 2 + 0.45, w / 2 - 0.45]) posts.push([u, v]);
+    if (round) posts.push([0, front - 0.45]);
+    for (const [u, v] of posts) { const q2 = at(u, v); armParts.push(place(box(0.4, roofY - top, 0.4), q2.x, (top + roofY) / 2, q2.z, outYaw)); }
+    // the roof
+    const drive = k === 0 && round;
+    (drive ? fasciaParts : paleParts).push(place(slab(plan(front, back, w, round), roofY, 1.3), st.x, 0, st.z, outYaw));
+    (drive ? paleParts : fasciaParts).push(place(slab(plan(front, back, w, round, 0.06), roofY - 0.06, 0.14), st.x, 0, st.z, outYaw)); // a line round its foot
+    paleParts.push(place(slab(plan(front - 0.3, back - 0.3, w - 0.6, round), roofY + 1.3, 0.16), st.x, 0, st.z, outYaw));
+    if (drive) { // the drum over the wheel: glazed, a pale band, a low dark cap
+      const cy = (r1, r2, h, y) => new THREE.CylinderGeometry(r1, r2, h, 28).translate(st.x, y + h / 2, st.z).toNonIndexed();
+      glassParts.push(cy(4.0, 4.0, 1.7, roofY + 1.46));
+      paleParts.push(cy(4.3, 4.3, 0.55, roofY + 3.16));
+      fasciaParts.push(cy(1.2, 4.1, 0.7, roofY + 3.71));
+    }
+    // the rail the cabins ride round the station: along their path, just over the grips, hung from the roof
+    const loop = cabinLoops[cabinLoops.length - 1], pt = {};
+    const ranges = k === 0 ? [[loop.downEnd - back + 1, loop.length + back - 1]] : [[loop.upEnd - back + 1, loop.downStart + back - 1]];
+    for (const [s0, s1] of ranges) {
+      let prev = null, n = 0;
+      for (let d = s0; d <= s1; d += 1, n++) {
+        loop.at(d, pt);
+        const cur = { x: pt.x, y: pt.y + 0.42, z: pt.z };
+        if (prev) armParts.push(beam(prev, cur, 0.14, 0.24));
+        if (n % 5 === 0 && roofY - cur.y > 0.3) armParts.push(place(box(0.09, roofY - cur.y, 0.09), cur.x, (cur.y + roofY) / 2, cur.z, 0));
+        prev = cur;
+      }
+    }
+  }
+
   // sagging span between two attach points: parabola, `segs` straight pieces
   function span(a, b, sag, segs = 8, out = cableVerts) {
     const L = Math.hypot(b.x - a.x, b.z - a.z);
@@ -118,10 +189,13 @@ export function createMarkers({ resort, terrain, look }) {
     }
   }
 
-  const loops = [];
+  const loops = [], cabinLoops = [];
   const solids = { towers: [], stations: [] }; // what a rider can run into (obstacles.js)
-  for (const lift of resort.lifts || []) {
+  // (gondolas meeting end to end, a middle station: their wheels moved apart, prepareLifts)
+  for (const lift of prepareLifts(resort.lifts || [])) {
     const S = liftSupports(lift, heightAt);
+    // a middle station's two halves stand at one height: the ground at the point they share
+    lift.joinAt?.forEach((j, k) => { if (j) S.stations[k].y = heightAt(j[0], j[2]); });
     const rot = yaw(S.dir.x, S.dir.z), side = { x: S.dir.z, z: -S.dir.x }; // side: right of the way up
     if (lift.type === 'magic_carpet') {
       for (let i = 1; i < S.all.length; i++) {
@@ -138,38 +212,69 @@ export function createMarkers({ resort, terrain, look }) {
       continue;
     }
     const chair = lift.type === 'chair_lift' || lift.type === 'mixed_lift' || lift.type === 'gondola';
-    const H = chair ? CHAIR.towerH : DRAG.towerH;
+    const gondola = lift.type === 'gondola';
+    const ARM = gondola ? GONDOLA.arm : CHAIR.arm;
+    const H = gondola ? GONDOLA.towerH : chair ? CHAIR.towerH : DRAG.towerH;
+    const HS = gondola ? GONDOLA.stationH : H; // cable height at the two stations
     const sag = chair ? CHAIR.sag : DRAG.sag;
     // attach points along the line: stations at cable height too
-    const sup = S.all.map((t) => ({ x: t.x, y: t.y + H, z: t.z }));
-    const solid = liftSolids(lift, S, { arm: CHAIR.arm });
+    const last = S.all.length - 1;
+    const sup = S.all.map((t, i) => ({ x: t.x, y: t.y + (i === 0 || i === last ? HS : H), z: t.z }));
+    if (gondola) {
+      // the cable level through each station, out to its mouth (`back` m from the wheel), then up to the first tower
+      const mouth = (a, b) => { const L = Math.hypot(b.x - a.x, b.z - a.z), k = GONDOLA.back / L;
+        return L > GONDOLA.back + 5 ? { x: a.x + (b.x - a.x) * k, y: a.y, z: a.z + (b.z - a.z) * k } : null; };
+      const m0 = mouth(sup[0], sup[1]), m1 = mouth(sup[last], sup[last - 1]);
+      if (m1) sup.splice(last, 0, m1);
+      if (m0) sup.splice(1, 0, m0);
+    }
+    const solid = liftSolids(lift, S, { arm: ARM });
     solids.towers.push(...solid.towers); solids.stations.push(...solid.stations);
     S.towers.forEach((t, i) => {
       towerParts.push(place(towerGeo(H, solid.towers[i].r), t.x, t.y - 0.5, t.z, rot));
-      const arm = box(chair ? 2 * CHAIR.arm + 0.6 : 1.6, 0.35, 0.35);
-      armParts.push(place(arm, t.x, t.y + H - 0.1, t.z, rot)); // box x = across the line
+      if (gondola) {
+        // a gondola tower: the crossarm under the cable, a train of sheaves under each cable (along the line,
+        // the cable running on them), hung from the crossarm's ends
+        armParts.push(place(box(2 * ARM + 1.4, 0.55, 0.6), t.x, t.y + H - 1.75, t.z, rot));
+        for (const off of [ARM, -ARM]) {
+          const x = t.x + side.x * off, z = t.z + side.z * off;
+          armParts.push(place(box(0.22, 0.9, 0.3), x, t.y + H - 1.15, z, rot));        // hanger
+          armParts.push(place(box(0.32, 0.36, 4.2), x, t.y + H - 0.5, z, rot));        // sheave train
+          for (const u of [-1.6, -0.55, 0.55, 1.6]) {                                    // its wheels: the cable runs on their tops
+            const w = new THREE.CylinderGeometry(0.22, 0.22, 0.12, 10); w.rotateZ(Math.PI / 2);
+            armParts.push(place(w, x + S.dir.x * u, t.y + H - 0.25, z + S.dir.z * u, rot));
+          }
+        }
+      } else {
+        const arm = box(chair ? 2 * ARM + 0.6 : 1.6, 0.35, 0.35);
+        armParts.push(place(arm, t.x, t.y + H - 0.1, t.z, rot)); // box x = across the line
+      }
       stats.towers++;
     });
     // cables: two strands for chairs (up on the right, down on the left), one for drag lifts
-    const offsets = chair ? [CHAIR.arm, -CHAIR.arm] : [0];
+    const offsets = chair ? [ARM, -ARM] : [0];
     for (const off of offsets) {
       const line = sup.map((t) => ({ x: t.x + side.x * off, y: t.y, z: t.z + side.z * off }));
       for (let i = 1; i < line.length; i++) span(line[i - 1], line[i], sag);
     }
     // the chairs go round the loop (chairs.js): up this side, down the other, round the station wheels
-    if (chair) loops.push(createLiftLoop(sup, { arm: CHAIR.arm, sag, spacing: CHAIR.spacing, speed: CHAIR.speed, seed: loops.length + 1 }));
+    if (gondola) cabinLoops.push(createLiftLoop(sup, { arm: ARM, sag, spacing: GONDOLA.spacing, speed: GONDOLA.speed, detach: { slow: GONDOLA.slow, ramp: GONDOLA.ramp } }));
+    else if (chair) loops.push(createLiftLoop(sup, { arm: CHAIR.arm, sag, spacing: CHAIR.spacing, speed: CHAIR.speed, seed: loops.length + 1 }));
     // stations: a low building at each end, set back along the line, the bullwheel at cable height
     S.stations.forEach((st, k) => {
       const { x: cx, z: cz, len, wid, hgt } = solid.stations[k];
-      const base = Math.min(st.y, heightAt(cx, cz)) - 1;
-      wallParts.push(place(box(wid, hgt + 1, len), cx, base + (hgt + 1) / 2, cz, rot));
-      roofParts.push(place(box(wid + 1.2, 0.4, len + 1.2), cx, base + hgt + 1.2, cz, rot));
+      if (gondola) gondolaStation(st, k, solid.stations[k], k === 0 ? rot + Math.PI : rot, lift);
+      else {
+        const base = Math.min(st.y, heightAt(cx, cz)) - 1;
+        wallParts.push(place(box(wid, hgt + 1, len), cx, base + (hgt + 1) / 2, cz, rot));
+        roofParts.push(place(box(wid + 1.2, 0.4, len + 1.2), cx, base + hgt + 1.2, cz, rot));
+      }
       if (chair) {
-        const wheel = new THREE.CylinderGeometry(CHAIR.arm + 0.4, CHAIR.arm + 0.4, 0.5, 20);
-        armParts.push(place(wheel, st.x, st.y + H, st.z, rot));
+        const wheel = new THREE.CylinderGeometry(ARM + 0.4, ARM + 0.4, 0.5, 20);
+        armParts.push(place(wheel, st.x, st.y + HS, st.z, rot));
         // the line runs over the station: tie the cables into the wheel
-        for (const off of offsets) span({ x: st.x + side.x * off, y: st.y + H, z: st.z + side.z * off },
-          { x: sup[k === 0 ? 0 : sup.length - 1].x + side.x * off, y: st.y + H, z: sup[k === 0 ? 0 : sup.length - 1].z + side.z * off }, 0, 1);
+        for (const off of offsets) span({ x: st.x + side.x * off, y: st.y + HS, z: st.z + side.z * off },
+          { x: sup[k === 0 ? 0 : sup.length - 1].x + side.x * off, y: st.y + HS, z: sup[k === 0 ? 0 : sup.length - 1].z + side.z * off }, 0, 1);
       }
       stats.stations++;
     });
@@ -186,9 +291,17 @@ export function createMarkers({ resort, terrain, look }) {
   const chairs = createChairs({ loops, look, chairGeo, chairMat: seat });
   stats.chairs = chairs.stats.chairs;
   group.add(chairs.object3d);
+  const cabins = createCabins({ loops: cabinLoops, look });
+  stats.cabins = cabins.stats.cabins;
+  group.add(cabins.object3d);
   addMerged(wallParts, wall, 'lift-stations');
   addMerged(roofParts, roof, 'lift-roofs');
   addMerged(beltParts, belt, 'lift-carpets', false);
+  addMerged(padParts, belt, 'gondola-platforms');
+  addMerged(plinthParts, wall, 'gondola-plinths');
+  addMerged(fasciaParts, roof, 'gondola-roof-bands');
+  addMerged(paleParts, pale, 'gondola-canopies');
+  addMerged(glassParts, darkGlass, 'gondola-drums');
   if (cableVerts.length) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(cableVerts, 3));
@@ -200,7 +313,7 @@ export function createMarkers({ resort, terrain, look }) {
   const finishLines = {};
   for (const R of resort.manifest.runs || [resort.manifest.run]) {
     // ---------- finish: posts, banner, dye line ----------
-    const run = resort.pistes.find((p) => p.osm_id === R.osm_way);
+    const run = runLine(R, resort.pistes); // its whole line (one piste, or several one after another)
     let line = null;
     if (run && R.finish) {
       const pisteAt = (x, z) => terrain.maskAt(x, z).piste;
@@ -291,7 +404,7 @@ export function createMarkers({ resort, terrain, look }) {
 
   // time: seconds, any clock (the lifts keep running through the intro and pauses); camera: for culling people
   const firstRun = (resort.manifest.runs || [resort.manifest.run])[0];
-  return { object3d: group, stats, finishLine: finishLines[firstRun.osm_way], finishLines, solids, update: (time, camera) => chairs.update(time, camera) };
+  return { object3d: group, stats, finishLine: finishLines[firstRun.osm_way], finishLines, solids, update: (time, camera) => { chairs.update(time, camera); cabins.update(time, camera); } };
 }
 
 // ---------- textures (drawn in code; fonts may arrive after the first draw) ----------

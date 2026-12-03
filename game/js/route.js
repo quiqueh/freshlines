@@ -1,5 +1,16 @@
 // A run as a polyline with distances. Pure JS, no imports (runs in Node tests).
 // points: [[x, y, z], ...] top -> bottom, as in pistes.json.
+//
+// runLine(run, pistes) -> { osm_id, ways, name, difficulty, points } | null: a run's line (resort.json run),
+//   shaped like a pistes.json entry: the run's own `points` when it follows several pistes (format 5: `ways`),
+//   else its `osm_way` piste's. osm_id = the first piste's; ways = every piste it follows; name = that piste's.
+
+export function runLine(run, pistes) {
+  const piste = pistes.find((p) => p.osm_id === run.osm_way);
+  if (!piste && !run.points) return null;
+  return { osm_id: run.osm_way, ways: run.ways || [run.osm_way], name: piste?.name ?? run.name,
+    difficulty: run.difficulty ?? piste?.difficulty, points: run.points ?? piste.points };
+}
 
 export function createRoute(points) {
   const pts = points.map(([x, y, z]) => ({ x, y, z }));

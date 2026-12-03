@@ -26,7 +26,7 @@ export async function loadResort(baseUrl) {
     return res[kind]();
   };
   const manifest = await get('resort.json', 'json');
-  if (![1, 2, 3, 4].includes(manifest.format)) throw new Error(`loadResort: unsupported format ${manifest.format}`);
+  if (![1, 2, 3, 4, 5].includes(manifest.format)) throw new Error(`loadResort: unsupported format ${manifest.format}`);
   const level = async (L) => ({ level: L, data: decodeU16(await get(L.file, 'arrayBuffer'), L.width, L.height, L.elevation.min, L.elevation.max) });
   const [near, far, masks, pistes, lifts] = await Promise.all([
     level(manifest.terrain.near),

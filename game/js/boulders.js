@@ -3,7 +3,8 @@
 // Two levels of detail: faceted stones with shadows near the camera, simpler ones further out, none
 // beyond FAR (a few pixels). Resort-agnostic.
 //
-// createBoulders({ terrain, look }) -> { object3d, update(camera), stats, list }
+// createBoulders({ terrain, look, keepOut }) -> { object3d, update(camera), stats, list }
+//   keepOut (optional): the lifts' towers and stations (markers.solids): no stones on or against them
 import * as THREE from 'three';
 import { placeBoulders, KINDS } from './boulders-place.js';
 
@@ -30,7 +31,7 @@ function stoneGeometry(kind, detail) {
   return ng;
 }
 
-export function createBoulders({ terrain, look }) {
+export function createBoulders({ terrain, look, keepOut = null }) {
   const group = new THREE.Group();
   group.name = 'boulders';
   const r = terrain.heightField.rect;
@@ -40,6 +41,7 @@ export function createBoulders({ terrain, look }) {
     bounds: { xmin: r.xmin, zmin: r.zmin, xmax: r.xmax, zmax: r.zmax },
     maskAt: terrain.maskAt, exposureAt: terrain.exposureAt,
     slopeAt: (x, z) => 1 - terrain.normalAt(x, z, n).y,
+    keepOut,
   });
   const placeMs = performance.now() - t0;
 

@@ -77,6 +77,37 @@ export function placePoles(pistes, { heightAt, pisteAt }, options = {}) {
   return poles;
 }
 
+// A detachable gondola (La Molina's: 8 seats, 2,000 an hour -> a cabin every 14.4 s, 72 m apart at 5 m/s).
+// towerH / stationH: cable height on the towers and at the stations (there the cabin floor is ~0.6 m up, at the
+// platform). slow, ramp: walking pace round the wheel, eased over `ramp` m of cable before and after it.
+// join: two gondolas meeting end to end (a middle station) put their wheels this far either side of the point.
+// Station (m, along the line from its wheel): `back` towards the line (the whole slowing stretch under the roof),
+// `front` beyond the wheel (round it); `wid` across; `roof` up to the roof's underside.
+export const GONDOLA = {
+  towerH: 14, stationH: 4.4, arm: 2.9, sag: 0.012, spacing: 72, speed: 5, slow: 0.35, ramp: 14, join: 9,
+  back: 17, front: 5.4, wid: 11.1, roof: 6.4, platform: 0.4,
+};
+
+// The lifts as they are drawn and stood on: gondolas meeting end to end (one OSM way up to a middle station,
+// another on from it) have their shared end moved `join` m back along each one's own line, and say so:
+// joined: [bottom, top], joinAt: [the shared point or null, ...] (both halves stand at its height). Everything
+// else as it is.
+export function prepareLifts(lifts) {
+  const gondolas = lifts.filter((l) => l.type === 'gondola');
+  const ends = gondolas.flatMap((l) => [l.points[0], l.points[l.points.length - 1]]);
+  const shared = (q) => ends.filter((r) => Math.hypot(r[0] - q[0], r[2] - q[2]) < 5).length > 1;
+  const inward = (from, to) => { const L = Math.hypot(to[0] - from[0], to[2] - from[2]) || 1, k = GONDOLA.join / L;
+    return [from[0] + (to[0] - from[0]) * k, from[1], from[2] + (to[2] - from[2]) * k]; };
+  return lifts.map((lift) => {
+    if (lift.type !== 'gondola') return lift;
+    const pts = [...lift.points], n = pts.length - 1, joined = [shared(pts[0]), shared(pts[n])];
+    const joinAt = [joined[0] ? pts[0] : null, joined[1] ? pts[n] : null];
+    if (joined[0]) pts[0] = inward(pts[0], pts[1]);
+    if (joined[1]) pts[n] = inward(pts[n], pts[n - 1]);
+    return { ...lift, points: pts, joined, joinAt };
+  });
+}
+
 // Lift line (points bottom -> top, as in lifts.json): the end points are stations, the points
 // between are towers (OSM aerialways are usually drawn pylon to pylon). y = ground height.
 export function liftSupports(lift, heightAt) {
@@ -98,6 +129,17 @@ export function liftSupports(lift, heightAt) {
 // A magic carpet (a strip on the snow) and a rope tow (low thin posts) have nothing to run into.
 export function liftSolids(lift, S, { arm = 2.6 } = {}) {
   if (lift.type === 'magic_carpet' || lift.type === 'rope_tow') return { chair: false, towers: [], stations: [] };
+  if (lift.type === 'gondola') {
+    // a gondola: thick posts; each station from `back` m down the line from its wheel to `front` m beyond it
+    // (a middle station's half: on to the meeting point), `wid` across
+    const G = GONDOLA, wid = G.wid, hgt = G.roof + 1.3;
+    const stations = S.stations.map((st, k) => {
+      const out = k === 0 ? -1 : 1, front = lift.joined?.[k] ? G.join : G.front, len = G.back + front;
+      const c = out * (front - G.back) / 2; // the middle, from the wheel along the line
+      return { x: st.x + S.dir.x * c, z: st.z + S.dir.z * c, len, wid, hgt, dx: S.dir.x, dz: S.dir.z, front, back: G.back };
+    });
+    return { chair: true, towers: S.towers.map((t) => ({ x: t.x, z: t.z, r: 0.5 })), stations };
+  }
   const chair = lift.type === 'chair_lift' || lift.type === 'mixed_lift' || lift.type === 'gondola';
   const towers = S.towers.map((t) => ({ x: t.x, z: t.z, r: chair ? 0.38 : 0.22 }));
   const len = chair ? 12 : 6, wid = chair ? 2 * arm + 3 : 4, hgt = chair ? 4.5 : 3;
@@ -141,9 +183,10 @@ const at = (samples, d) => samples.reduce((best, s) => (Math.abs(s.d - d) < Math
 // edges are looked for up to `reach` m out. The posts (the gate with the banner) stand at the groomed edges
 // too where those are within 45 m, and 15 m out on a wider side: a gate on the run, not a banner right
 // across a wide finish (85 m at Ticolet, its low post 16 m tall). The line used to end with the gate: on a
-// wide finish, riding down the far side never finished the run.
+// wide finish, riding down the far side never finished the run. `reach` 300: Comella and Estadi (La Molina)
+// end on the edge of a groomed field over 300 m wide (150 left riding wide down it unfinished).
 // Returns { a, b, posts: [left, right], dir: {x, z} (run direction), center }.
-export function finishLine(runPoints, finish, { pisteAt, margin = 25, reach = 150 } = {}) {
+export function finishLine(runPoints, finish, { pisteAt, margin = 25, reach = 300 } = {}) {
   const S = runSamples(runPoints, 2);
   let best = S[0], bd = Infinity;
   for (const s of S) { const d = Math.hypot(s.x - finish.x, s.z - finish.z); if (d < bd) { bd = d; best = s; } }

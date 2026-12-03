@@ -2,9 +2,12 @@
 // left-hand cable, round the bottom wheel. Where every chair is at a given time, and who sits on it.
 // Pure JS, no imports: runs in Node tests. Resort-agnostic.
 //
-// createLiftLoop(sup, { arm, sag, spacing, speed, seed }) -> {
+// createLiftLoop(sup, { arm, sag, spacing, speed, seed, detach }) -> {
 //   length                      m, the whole loop
-//   count                       number of chairs (evenly spaced, about `spacing` apart)
+//   count                       number of chairs (evenly spaced, about `spacing` apart; detachable: `spacing`
+//                               apart on the open cable, closer in the stations)
+//   period                      s, once round the loop
+//   speedAt(s)                  m/s at loop distance s
 //   upEnd, downStart, downEnd   loop distances: top of the up cable, start and end of the down cable
 //   at(s, out?)                 point at loop distance s: { x, y, z, yaw, leg } (leg: up | top | down | bottom)
 //   chair(i, t, out?, swing?)   chair i at time t (s): at(...) plus { s, lap, pitch, roll }
@@ -20,6 +23,10 @@
 // sup: cable attach points bottom -> top ({ x, y, z }: stations and towers at cable height).
 // yaw: rotation about y turning +z towards the travel direction (the chair faces where it goes).
 // Loop distance 0 = leaving the bottom wheel on the up cable (where people get on).
+// detach { slow, ramp } (a detachable lift, the gondola): `speed` on the cable, easing down to `slow` over the
+// last `ramp` m before each wheel, round the wheel at `slow`, and up to speed again over `ramp` m after it.
+// Every chair (cabin) goes the same way round, a fixed time after the one before: on the cable they are
+// `spacing` apart, in the stations they close up, as on the real thing. Without it: `speed` all the way round.
 
 export const SEATS = 3;
 export const COLOURS = { jacket: 10, pants: 6, helmet: 4, gear: 6 }; // palette sizes (lifts.js has the colours)
@@ -33,7 +40,7 @@ function rng32(a) { // mulberry32
   };
 }
 
-export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, speed = 2.3, seed = 1, segs = 8 } = {}) {
+export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, speed = 2.3, seed = 1, segs = 8, detach = null } = {}) {
   const a = sup[0], b = sup[sup.length - 1];
   const L0 = Math.hypot(b.x - a.x, b.z - a.z) || 1;
   const dir = { x: (b.x - a.x) / L0, z: (b.z - a.z) / L0 };
@@ -75,7 +82,33 @@ export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, spee
   for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y, P[i].z - P[i - 1].z));
   const length = cum[cum.length - 1];
   const upEnd = cum[iUpEnd], downStart = cum[iDownStart], downEnd = cum[iDownEnd];
-  const count = Math.max(2, Math.round(length / spacing)), gap = length / count;
+  // speed round the loop; detachable: slow through the stations (the wheels), eased in and out over `ramp`
+  const smooth = (e0, e1, x) => { const u = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return u * u * (3 - 2 * u); };
+  function speedAt(s) {
+    if (!detach) return speed;
+    s = ((s % length) + length) % length;
+    // distance to the nearer station (0 inside one): the top wheel [upEnd, downStart], the bottom [downEnd, length]
+    const dTop = s < upEnd ? upEnd - s : s > downStart ? s - downStart : 0;
+    const dBot = s > downEnd ? 0 : Math.min(s, downEnd - s);
+    return detach.slow + (speed - detach.slow) * smooth(0, detach.ramp, Math.min(dTop, dBot));
+  }
+  // time table: T[k] = seconds from loop distance 0 to k * DS (detachable only)
+  const DS = 0.25, T = [];
+  let period = length / speed;
+  if (detach) {
+    T.push(0);
+    const n = Math.ceil(length / DS);
+    for (let k = 1; k <= n; k++) { const a = (k - 1) * DS, b = Math.min(k * DS, length); T.push(T[k - 1] + (b - a) / speedAt((a + b) / 2)); }
+    period = T[n];
+  }
+  const count = detach ? Math.max(2, Math.round(speed * period / spacing)) : Math.max(2, Math.round(length / spacing));
+  const gap = detach ? speed * period / count : length / count; // on the open cable
+  // loop distance reached `tau` s after leaving distance 0 (0 <= tau < period)
+  function sAtTime(tau) {
+    let lo = 0, hi = T.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (T[m] <= tau) lo = m; else hi = m; }
+    return Math.min(length, (lo + (tau - T[lo]) / ((T[hi] - T[lo]) || 1)) * DS);
+  }
   const kickS = [0, ...kicks.map((k) => cum[k])].sort((x, y) => x - y);
 
   function at(s, out = {}) {
@@ -96,10 +129,18 @@ export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, spee
   const tmp = {};
   const wrap = (x) => Math.atan2(Math.sin(x), Math.cos(x));
   function chair(i, t, out = {}, withSwing = true) {
-    const d = i * gap + speed * t;
-    at(d, out);
-    out.s = ((d % length) + length) % length;
-    out.lap = Math.floor(d / length);
+    if (detach) {
+      // a fixed time behind the one before; chair 0 leaves the bottom wheel at t = 0
+      const tt = t + i * period / count, lap = Math.floor(tt / period);
+      out.s = sAtTime(tt - lap * period);
+      at(out.s, out);
+      out.lap = lap;
+    } else {
+      const d = i * gap + speed * t;
+      at(d, out);
+      out.s = ((d % length) + length) % length;
+      out.lap = Math.floor(d / length);
+    }
     out.pitch = out.roll = 0;
     return withSwing ? swing(out, i, t) : out;
   }
@@ -111,12 +152,13 @@ export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, spee
     at(s + 1.5, tmp);
     const h1 = Math.atan2(out.x - x0, out.z - z0), h2 = Math.atan2(tmp.x - out.x, tmp.z - out.z);
     const turn = wrap(h2 - h1) / 1.5;                       // rad per m; + = turning towards the chair's +x
-    out.roll = -Math.atan(speed * speed * turn / G) + SWAY * Math.sin(1.3 * t + i * 2.3); // swings out: bottom to -x
+    const v = speedAt(s);
+    out.roll = -Math.atan(v * v * turn / G) + SWAY * Math.sin(1.3 * t + i * 2.3); // swings out: bottom to -x
     // fore-aft rocking after the last jolt
     let lo = 0, hi = kickS.length - 1;
     while (hi > lo) { const m = (lo + hi + 1) >> 1; if (kickS[m] <= s) lo = m; else hi = m - 1; }
     const since = s - kickS[lo];
-    out.pitch = KICK * Math.exp(-since / KICK_DECAY) * Math.sin((2 * Math.PI * since) / (speed * PERIOD)) + SWAY * Math.sin(1.9 * t + i * 1.7);
+    out.pitch = KICK * Math.exp(-since / KICK_DECAY) * Math.sin((2 * Math.PI * since) / (v * PERIOD)) + SWAY * Math.sin(1.9 * t + i * 1.7);
     return out;
   }
 
@@ -147,12 +189,11 @@ export function createLiftLoop(sup, { arm = 2.6, sag = 0.012, spacing = 40, spee
     return r;
   }
 
-  const smooth = (e0, e1, x) => { const u = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return u * u * (3 - 2 * u); };
   function bar(s, occupied) {
     if (!occupied) return 0;
     const fromOn = s < midTop ? s : s - midTop, toOff = s < midTop ? midTop - s : midBottom - s;
     return smooth(1, 7, fromOn) * smooth(1, 9, toOff);
   }
 
-  return { length, count, gap, upEnd, downStart, downEnd, midTop, midBottom, at, chair, swing, riders, bar };
+  return { length, count, gap, period, speedAt, upEnd, downStart, downEnd, midTop, midBottom, at, chair, swing, riders, bar };
 }

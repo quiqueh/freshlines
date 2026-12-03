@@ -2,12 +2,26 @@
 // the runs, in clusters; many small, a few big. Never on a piste, not in the forest. Pure JS, no imports:
 // runs in Node tests. Resort-agnostic (works from the masks and the terrain).
 //
-// placeBoulders({ bounds, maskAt, exposureAt, slopeAt, step, seed }) -> [{ x, z, size, yaw, tilt, kind }]
+// placeBoulders({ bounds, maskAt, exposureAt, slopeAt, step, seed, keepOut }) -> [{ x, z, size, yaw, tilt, kind }]
 //   bounds: { xmin, zmin, xmax, zmax } (the near terrain); maskAt(x, z) -> { piste, forest, rock };
 //   exposureAt(x, z) -> 0..1; slopeAt(x, z) -> 0 flat .. 1 vertical (1 - normal.y);
 //   step: m between candidate spots; size: m across; kind: 0..KINDS-1 (shape variant)
+//   keepOut (optional): { towers: [{ x, z, r }], stations: [{ x, z, len, wid, dx, dz }] } (markers-place.js
+//   liftSolids): no stone within KEEP m of a lift tower or station (the others lie where they would anyway)
 
 export const KINDS = 5;
+export const KEEP = 1.5; // m of clear snow between a stone and a lift tower or station
+
+// does a stone `size` across at (x, z) come within KEEP of a tower or a station box?
+function blocked(keepOut, x, z, size) {
+  const m = size / 2 + KEEP;
+  for (const t of keepOut.towers || []) if (Math.hypot(x - t.x, z - t.z) < t.r + m) return true;
+  for (const s of keepOut.stations || []) {
+    const ex = x - s.x, ez = z - s.z;
+    if (Math.abs(ex * s.dx + ez * s.dz) < s.len / 2 + m && Math.abs(ex * s.dz - ez * s.dx) < s.wid / 2 + m) return true;
+  }
+  return false;
+}
 
 function rng32(a) {
   return () => {
@@ -26,7 +40,7 @@ function cluster(x, z, cell, seed) {
   return a + (b - a) * s(u) + (c - a) * s(v) + (a - b - c + d) * s(u) * s(v);
 }
 
-export function placeBoulders({ bounds, maskAt, exposureAt = () => 0, slopeAt = () => 0, step = 6, seed = 7, nearRun = 200 }) {
+export function placeBoulders({ bounds, maskAt, exposureAt = () => 0, slopeAt = () => 0, step = 6, seed = 7, nearRun = 200, keepOut = null }) {
   const rnd = rng32(seed);
   const out = [];
   const pisteNear = (x, z) => {
@@ -56,7 +70,9 @@ export function placeBoulders({ bounds, maskAt, exposureAt = () => 0, slopeAt = 
       let clear = true;
       for (let k = 0; k < 4 && clear; k++) { const a = (k / 4) * Math.PI * 2 + 0.4; if (maskAt(jx + Math.cos(a) * size, jz + Math.sin(a) * size).piste > 0.02) clear = false; }
       if (!clear) continue;
-      out.push({ x: jx, z: jz, size, yaw: rnd() * Math.PI * 2, tilt: (rnd() - 0.5) * 0.5, kind: Math.floor(rnd() * KINDS) });
+      const b = { x: jx, z: jz, size, yaw: rnd() * Math.PI * 2, tilt: (rnd() - 0.5) * 0.5, kind: Math.floor(rnd() * KINDS) };
+      if (keepOut && blocked(keepOut, jx, jz, size)) continue; // (after the draws: the stones elsewhere stay put)
+      out.push(b);
     }
   }
   return out;

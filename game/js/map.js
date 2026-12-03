@@ -9,6 +9,7 @@
 //   track: [{ x, y, z }]; time: seconds (where the chairs are)
 import * as THREE from 'three';
 import { frameView, layoutLabels, pinYou } from './map-place.js';
+import { runLine } from './route.js';
 
 const FOV = 42;
 const COLOUR = { novice: '#2a8a45', easy: '#2b63c9', intermediate: '#d23a2c', advanced: '#1a1a1a', expert: '#1a1a1a', freeride: '#e08a2e' };
@@ -18,7 +19,12 @@ const MAX_PISTE_NAMES = 8; // the closest to your run; more just clutters
 export function createMap({ renderer, scene, terrain, resort, look, trees, markers, rider }) {
   const M = resort.manifest;
   // the run being ridden: resort.manifest.run (app.js points it at the chosen run of several)
-  const runOf = () => resort.pistes.find((p) => p.osm_id === M.run.osm_way) || resort.pistes[0];
+  // (its line: runLine, the same object while the run stays the same; the pistes it follows aren't drawn again)
+  let runFor = null, runNow = null;
+  const runOf = () => {
+    if (runFor !== M.run) { runFor = M.run; runNow = runLine(M.run, resort.pistes) || { ...resort.pistes[0], ways: [resort.pistes[0].osm_id] }; runNow.path = dens(runNow.points); }
+    return runNow;
+  };
   let viewRun = null;
   const cam = new THREE.PerspectiveCamera(FOV, 1.5, 5, 40000);
   const heightAt = terrain.heightAt;
@@ -103,11 +109,11 @@ export function createMap({ renderer, scene, terrain, resort, look, trees, marke
     };
     const projected = pistes.map((p) => ({ p, path: p.path.map(([x, z]) => proj(x, z)) }));
     for (const { p, path } of projected) {
-      if (p.osm_id === run.osm_id) continue;
+      if (run.ways.includes(p.osm_id)) continue;
       stroke(path, 'rgba(255,255,255,0.55)', 3.4);
       stroke(path, COLOUR[p.difficulty] || '#555', 1.8, 2, p.difficulty === 'freeride' ? [5, 4] : null);
     }
-    const runPath = projected.find((q) => q.p.osm_id === run.osm_id).path;
+    const runPath = run.path.map(([x, z]) => proj(x, z));
     stroke(runPath, 'rgba(255,255,255,0.95)', 7.5);
     stroke(runPath, COLOUR[run.difficulty] || COLOUR.intermediate, 4);
     // lifts: straight between their points, at cable height
@@ -168,7 +174,7 @@ export function createMap({ renderer, scene, terrain, resort, look, trees, marke
     const runPts = runPath.filter((p) => p.vis);
     const near = [];
     for (const { p, path } of projected) {
-      if (p.osm_id === run.osm_id || !p.name || named.has(p.name)) continue;
+      if (run.ways.includes(p.osm_id) || !p.name || named.has(p.name)) continue;
       const m = midVisible(path, 0.4);
       if (!m) continue;
       named.add(p.name);

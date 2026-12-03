@@ -3,7 +3,7 @@
 // 1 Ticolet start, 2 Pla de Beret looking at the Dossau ridge, 3 high wide view.
 // 4 in the forest by lower Ticolet.  G: trees on/off.
 // T / Shift+T: time of day ±30 min.  ` : debug readout.
-// URL params (for repeatable screenshots): ?view=1..4&time=HH:MM&date=YYYY-MM-DD&trees=0&weather=&depth=
+// URL params (for repeatable screenshots): ?resort=<id> (default baqueira), ?view=1..4&time=HH:MM&date=YYYY-MM-DD&trees=0&weather=&depth=
 import * as THREE from 'three';
 import { loadResort, createTerrain } from './terrain.js';
 import { createLook } from './look.js';
@@ -24,7 +24,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.5, 30000);
 
-const resort = await loadResort('../resorts/baqueira/');
+const resort = await loadResort(`../resorts/${/^[a-z0-9_-]+$/.test(params.get('resort') || '') ? params.get('resort') : 'baqueira'}/`);
 const M = resort.manifest;
 document.getElementById('credits').textContent = M.attribution.join(' · ');
 
@@ -51,7 +51,7 @@ scene.add(trees.object3d);
 document.getElementById('credits').textContent += ' · ' + trees.credit;
 const markers = createMarkers({ resort, terrain, look });
 scene.add(markers.object3d);
-const boulders = createBoulders({ terrain, look });
+const boulders = createBoulders({ terrain, look, keepOut: markers.solids });
 scene.add(boulders.object3d);
 function setTrees(on) { trees.setVisible(on); look.setTreeArea(on ? trees.area : null); }
 setTrees(params.get('trees') !== '0');
