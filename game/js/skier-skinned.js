@@ -18,8 +18,8 @@ import { SKI_BODY } from './skier-pose.js';
 
 export const SOLE_LIFT = 0.045; // ski + binding plate under the boot soles (skier.js builds them this thick)
 
-export async function loadSkinnedSkier(url, look) {
-  const rig = await loadRig(url, look, { yaw: Math.PI, name: 'skier-skinned' }); // glTF faces +Z: turn to the tips
+export async function loadSkinnedSkier(url, look, onProgress) {
+  const rig = await loadRig(url, look, { yaw: Math.PI, name: 'skier-skinned', onProgress }); // glTF faces +Z: turn to the tips
   const { holder, B, rest, spineChain, ankleY, aim, setWorldQuat, wp } = rig;
   const legScale = (rig.thigh + rig.shin) / (SKI_BODY.thigh + SKI_BODY.shin);
   const q = new THREE.Quaternion(), e = new THREE.Euler();

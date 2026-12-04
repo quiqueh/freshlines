@@ -12,19 +12,20 @@ import { FEATURES } from './features.js';
 const RIDER_GLB = new URL('../assets/rider.glb', import.meta.url).href;
 
 // Local frame: -z = nose, +x = toe side, +y = up.
-export function createRider(look) {
+// onProgress(0..1): how much of the rigged mesh has arrived; ready: a promise, settled once it's on (or failed)
+export function createRider(look, { onProgress } = {}) {
   const group = new THREE.Group();
   const model = createRiderModel(look);
   group.add(model.object3d);
   const poser = createPoser(undefined, { jump: FEATURES.jump, expr: FEATURES.expr });
   const tricks = createTrickView();
   let skinned = null, headVisible = true;
-  loadSkinnedRider(RIDER_GLB, look).then((r) => {
+  const ready = loadSkinnedRider(RIDER_GLB, look, onProgress).then((r) => {
     skinned = r;
     r.setHeadVisible(headVisible);
     model.object3d.add(r.object3d); // same frame as the board (rider-model.js root)
     model.setFigureVisible(false);
-  }).catch((err) => console.warn('rider: using the code figure:', err.message));
+  }).catch((err) => { onProgress?.(1); console.warn('rider: using the code figure:', err.message); });
 
   const riderUp = new THREE.Vector3(0, 1, 0);
   const basis = new THREE.Matrix4(), roll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1);
@@ -133,7 +134,7 @@ export function createRider(look) {
     return p;
   }
 
-  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view };
+  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view, ready };
 }
 
 // First-person camera: at the rider's eyes, looking down the line (the same nose/travel blend as the

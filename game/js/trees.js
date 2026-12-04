@@ -25,6 +25,7 @@ import * as THREE from 'three';
 import { createForestField, placeTrees } from './forest.js';
 import { bakeImpostors, impostorMaterial, impostorDepthMaterial, impostorBatch, impShape, TREE_GLSL } from './impostors.js';
 import { loadTreeModels } from './tree-models.js';
+import { pieces, breathe } from './progress.js';
 
 const LOD_R = 60;           // m, near/far switch distance...
 const LOD_BAND = 16;        // ...dithered over this band
@@ -243,7 +244,10 @@ function cardData(field, inner) {
 // ---------- trees ----------
 export async function createTrees({ resort, terrain, look, noise, renderer }) {
   const hf = terrain.heightField;
-  const models = await loadTreeModels();
+  // the loading screen's 'trees': the files (tree-models.js), then placing and making them (weights ≈ MB-worth)
+  const piece = pieces('trees');
+  const made = { placed: piece(2), baked: piece(1), cards: piece(1) };
+  const models = await loadTreeModels(undefined, piece);
   const t0 = performance.now();
   const field = createForestField({
     heightAt: hf.heightAt, normalAt: hf.normalAt, mask: resort.masks,
@@ -251,6 +255,8 @@ export async function createTrees({ resort, terrain, look, noise, renderer }) {
   });
   const area = { xmin: hf.rect.xmin, xmax: hf.rect.xmax, zmin: hf.rect.zmin, zmax: hf.rect.zmax };
   const T = placeTrees(field, area);
+  made.placed(1);
+  await breathe();
 
   const shared = {
     uLodCenter: { value: new THREE.Vector3(1e9, 0, 1e9) },
@@ -321,6 +327,8 @@ export async function createTrees({ resort, terrain, look, noise, renderer }) {
     parts: [{ geometry: Vr.levels.at(-1).geo.bark, kind: 'bark' }, { geometry: Vr.levels.at(-1).geo.needles, kind: 'needles' }],
     tint: sp.tint, textures: models.textures,
   }))), { snowAmount: shared.uSnowAmount.value });
+  made.baked(1);
+  await breathe();
   const impMat = impostorMaterial({ atlas: imp, look, shared, hide: 'lod', nearRect: hf.rect });
   const impDepth = impostorDepthMaterial({ atlas: imp, shared, hide: 'lod', sunDir: look.sunDirection, shadowR: SHADOW_R });
   const impRow = (S, i, out) => out.push(S.x[i], S.y[i] - 0.25, S.z[i], S.height[i], S.width[i],
@@ -351,6 +359,7 @@ export async function createTrees({ resort, terrain, look, noise, renderer }) {
     cardMeshes.push(mesh); group.add(mesh);
   }
   const cards = { count: C.count, outer: C.outer, meshes: cardMeshes };
+  made.cards(1);
   const placeMs = performance.now() - t0;
 
   // spatial grid for picking near trees

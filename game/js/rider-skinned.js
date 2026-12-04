@@ -1,7 +1,7 @@
 // A rigged rider mesh (GLB, humanoid skeleton) driven every frame by rider-pose.js.
 // The board, bindings and highbacks stay the code ones (rider-model.js); this replaces the figure.
 //
-// loadSkinnedRider(url, look) -> Promise<{ object3d, apply(pose), info }>
+// loadSkinnedRider(url, look, onProgress) -> Promise<{ object3d, apply(pose), info }> (onProgress(0..1) as the GLB arrives)
 //   The GLB must be a humanoid in a rest A- or T-pose, Y up, metres, facing +Z (glTF convention).
 //   Bones are found by name (Mixamo-style names and common variants); see BONES.
 //
@@ -32,8 +32,10 @@ const norm = (s) => s.toLowerCase().replace(/^mixamorig[:_]?/, '').replace(/[^a-
 // the bones, measures the rest pose in that frame, and gives the helpers that pose bones in it.
 //   yaw: the model's turn about Y in the holder (glTF faces +Z)
 //   legTint: multiplies the colour of what's skinned to the legs (null: as the texture)
-export async function loadRig(url, look, { yaw = 0, legTint = null, name = 'rig' } = {}) {
-  const gltf = await new GLTFLoader().loadAsync(url);
+//   onProgress(0..1): how much of the GLB has arrived (for the loading screen)
+export async function loadRig(url, look, { yaw = 0, legTint = null, name = 'rig', onProgress = null } = {}) {
+  const gltf = await new GLTFLoader().loadAsync(url, onProgress && ((e) => { if (e.lengthComputable && e.total) onProgress(Math.min(0.99, e.loaded / e.total)); }));
+  onProgress?.(1);
   const model = gltf.scene;
   const holder = new THREE.Group(); // = rider frame
   holder.name = name;
@@ -185,10 +187,10 @@ export async function loadRig(url, look, { yaw = 0, legTint = null, name = 'rig'
   };
 }
 
-export async function loadSkinnedRider(url, look) {
+export async function loadSkinnedRider(url, look, onProgress) {
   // glTF faces +Z; the rider faces +X (toe side), left side to the nose. Pants: a bit more khaki than the
   // mesh's texture (your note)
-  const rig = await loadRig(url, look, { yaw: Math.PI / 2, legTint: new THREE.Vector3(0.94, 0.9, 0.72), name: 'rider-skinned' });
+  const rig = await loadRig(url, look, { yaw: Math.PI / 2, legTint: new THREE.Vector3(0.94, 0.9, 0.72), name: 'rider-skinned', onProgress });
   const { holder, B, rest, spineChain, ankleY, legScale, aim, setWorldQuat, wp } = rig;
   const soleLift = 0.012 + 0.02; // board thickness + binding baseplate (rider-model.js)
   const q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e = new THREE.Euler();

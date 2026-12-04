@@ -54,6 +54,14 @@ import { createPeople } from './people.js';
 import { createHome, HOME_FOV } from './home.js';
 import { fmtTime, sameName } from './text.js';
 import { createBench, BENCH_HINT_TOUCH, BENCH_HINT_KEYS } from './bench.js';
+import { report, pieces, breathe } from './progress.js';
+
+report('code', 1); // the loading screen: every module is here (this runs only once they all are)
+// and making the mountain: it holds the page while it works, so between the big pieces a frame goes by
+// for the snowball to show how far it's got
+const BUILD_STEPS = 7;
+let builtSteps = 0;
+const built = () => { report('build', ++builtSteps / BUILD_STEPS); return breathe(); };
 
 const params = new URLSearchParams(location.search);
 const resortId = (params.get('resort') || 'lamolina').replace(/[^a-z0-9_-]/gi, '');
@@ -121,17 +129,21 @@ M.run = RUNS[runIdx];
 document.title = `${M.run.name} · ${M.name}`;
 const look = createLook({ renderer, scene, resort, shadowMapSize: PHONE ? 2048 : undefined });
 const terrain = createTerrain(resort, look);
+await built();
 scene.add(terrain.object3d);
 // ?trees=0 leaves the trees out (to compare frame rates)
 const noiseField = makeNoiseField(256, 32); // the same field as the shaders' noise texture (look.js)
 const trees = await createTrees({ resort, terrain, look, renderer, noise: noiseField });
+await built();
 const TREES = params.get('trees') !== '0';
 trees.setVisible(TREES);
 scene.add(trees.object3d);
 const markers = createMarkers({ resort, terrain, look });
 scene.add(markers.object3d);
+await built();
 const boulders = createBoulders({ terrain, look, keepOut: markers.solids });
 scene.add(boulders.object3d);
+await built();
 // falls: how often you fall, Real / Rare / Never (start and pause screens; remembered; ?falls=real|rare|never).
 // Bad landings (board.js params.falls) and running into a tree, a stone, a lift tower or a lift station
 // (obstacles.js); never people, piste poles or signs.
@@ -146,6 +158,7 @@ scene.add(snowfall.object3d);
 // people skiing and boarding the pistes: on or off on the start and pause screens (remembered), ?people=0|1
 const people = createPeople({ pistes: resort.pistes, terrain, look });
 scene.add(people.object3d);
+await built();
 const PEOPLE = [{ id: 'on', label: 'On' }, { id: 'off', label: 'Off' }];
 let peopleOn = true;
 try { if (localStorage.getItem('baqueira.people') === 'off') peopleOn = false; } catch { /* storage blocked: on */ }
@@ -190,6 +203,7 @@ function followRun() {
   pilot = AUTOPILOT && route ? createAutopilot(route) : null;
 }
 followRun();
+await built();
 
 // ---------- rider ----------
 // what's under the board (bare ground, rock): the shader's own rules, so sound and drag match the look
@@ -212,11 +226,19 @@ const riders = new THREE.Group(); // whichever figure is riding (the piste map h
 riders.name = 'riders';
 scene.add(riders);
 const figures = { board: null, skis: null };
+// the loading screen waits for the figures the first screen shows (home: both; else the one riding), by the byte
+const riderPiece = pieces('riders');
+const figureLoad = Object.fromEntries((HOME ? ['board', 'skis'] : [ride]).map((id) => [id, riderPiece()]));
 function figure(id) {
-  if (!figures[id]) { figures[id] = id === 'skis' ? createSkier(look) : createRider(look); riders.add(figures[id].object3d); }
+  if (!figures[id]) {
+    const onProgress = figureLoad[id];
+    figures[id] = id === 'skis' ? createSkier(look, { onProgress }) : createRider(look, { onProgress });
+    riders.add(figures[id].object3d);
+  }
   return figures[id];
 }
 let rider = figure(ride);
+await built();
 const chase = createChaseCam(camera, terrain.heightAt);
 const firstPerson = createFirstPersonCam(camera);
 // view: chase (behind) or first person (eyes); C switches, remembered between visits
@@ -489,6 +511,13 @@ renderer.domElement.addEventListener('click', (e) => {
   if (id) home.pick(id);
 });
 
+// the loading screen goes once the first screen's figures have their meshes and every shader is compiled
+// (no stutter on the first frames); a mesh that fails leaves its code figure, and the game goes on
+for (const id in figureLoad) figure(id);
+await Promise.all(Object.keys(figureLoad).map((id) => figures[id].ready));
+report('shaders', 0);
+await renderer.compileAsync(scene, camera).catch((err) => console.warn('shaders: compiled as they come:', err.message));
+report('shaders', 1);
 if (HOME) enterHome();
 else showIntro();
 window.__load?.done();

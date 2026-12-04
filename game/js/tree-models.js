@@ -1,10 +1,11 @@
 // Tree models: the slimmed fir pack built by pipeline/build_trees.py (game/assets/trees/).
 //
-// loadTreeModels(base) -> Promise<{ trees, textures, credit }>
+// loadTreeModels(base, piece) -> Promise<{ trees, textures, credit }> (piece: for the loading screen, progress.js)
 //   trees: [{ name, height, width, lods: [{ bark: BufferGeometry, needles: BufferGeometry }] }]
 //     (lods[0] most detailed; trunk base at the origin, y up, metres as modelled)
 //   textures: { needles (sRGB, alpha = needle cut-out), needlesNormal, bark (sRGB), barkNormal }
 import * as THREE from 'three';
+import { pieces, fetchBuffer } from './progress.js';
 
 const Q = 32767;
 
@@ -30,14 +31,18 @@ function partGeometry(buf, d) {
   return g;
 }
 
-export async function loadTreeModels(base = new URL('../assets/trees/', import.meta.url).href) {
+// piece: the loading screen's part these files belong to (progress.js pieces); its own 'trees' if none
+export async function loadTreeModels(base = new URL('../assets/trees/', import.meta.url).href, piece = pieces('trees')) {
+  // each file, weighted by its usual size (MB); the geometry by the byte
+  const got = { json: piece(0.02), bin: piece(2.2), needles: piece(1.5), needlesNormal: piece(0.44), bark: piece(0.09), barkNormal: piece(0.35) };
   const [manifest, buf] = await Promise.all([
-    fetch(base + 'firs.json').then((r) => r.json()),
-    fetch(base + 'firs.bin').then((r) => r.arrayBuffer()),
+    fetch(base + 'firs.json').then((r) => r.json()).then((j) => { got.json(1); return j; }),
+    fetchBuffer(base + 'firs.bin', got.bin).then(({ res, buf }) => { if (!res.ok) throw new Error(`trees: firs.bin: HTTP ${res.status}`); return buf; }),
   ]);
   const loader = new THREE.TextureLoader();
-  const tex = async (file, srgb, repeat) => {
+  const tex = async (file, srgb, repeat, done) => {
     const t = await loader.loadAsync(base + file);
+    done(1);
     t.flipY = false; // glTF uv convention
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.anisotropy = 8;
@@ -47,7 +52,8 @@ export async function loadTreeModels(base = new URL('../assets/trees/', import.m
   };
   const T = manifest.textures;
   const [needles, needlesNormal, bark, barkNormal] = await Promise.all([
-    tex(T.needles, true, false), tex(T.needlesNormal, false, false), tex(T.bark, true, true), tex(T.barkNormal, false, true),
+    tex(T.needles, true, false, got.needles), tex(T.needlesNormal, false, false, got.needlesNormal),
+    tex(T.bark, true, true, got.bark), tex(T.barkNormal, false, true, got.barkNormal),
   ]);
   const trees = manifest.trees.map((t) => ({
     name: t.name, height: t.height, width: t.width,

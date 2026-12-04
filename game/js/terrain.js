@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { computeExposure } from './terrain-exposure.js';
 import { decodeU16, createHeightField } from './heightfield.js';
+import { pieces, fetchBuffer } from './progress.js';
 
 const BLEND_WIDTH = 100;   // m: near heights fade onto far over this band at the near edge
 const NEAR_TILE = 128;     // cells per tile side (129² vertices -> Uint16 indices)
@@ -20,20 +21,30 @@ const SKIRT_DEPTH = 40;
 
 export async function loadResort(baseUrl) {
   const base = new URL(baseUrl, document.baseURI);
-  const get = async (path, kind) => {
+  // the loading screen's 'terrain': every file, weighted by its usual size (MB), the heights by the byte
+  const piece = pieces('terrain');
+  const got = { manifest: piece(0.01), near: piece(1.6), far: piece(1.3), masks: piece(0.2), pistes: piece(0.05), lifts: piece(0.01) };
+  const get = async (path, kind, done) => {
     const res = await fetch(new URL(path, base));
     if (!res.ok) throw new Error(`loadResort: ${path}: HTTP ${res.status}`);
-    return res[kind]();
+    const out = await res[kind]();
+    done?.(1);
+    return out;
   };
-  const manifest = await get('resort.json', 'json');
+  const bytes = async (path, onFraction) => {
+    const { res, buf } = await fetchBuffer(new URL(path, base), onFraction);
+    if (!res.ok) throw new Error(`loadResort: ${path}: HTTP ${res.status}`);
+    return buf;
+  };
+  const manifest = await get('resort.json', 'json', got.manifest);
   if (![1, 2, 3, 4, 5].includes(manifest.format)) throw new Error(`loadResort: unsupported format ${manifest.format}`);
-  const level = async (L) => ({ level: L, data: decodeU16(await get(L.file, 'arrayBuffer'), L.width, L.height, L.elevation.min, L.elevation.max) });
+  const level = async (L, onFraction) => ({ level: L, data: decodeU16(await bytes(L.file, onFraction), L.width, L.height, L.elevation.min, L.elevation.max) });
   const [near, far, masks, pistes, lifts] = await Promise.all([
-    level(manifest.terrain.near),
-    level(manifest.terrain.far),
-    loadMask(new URL(manifest.masks.file, base)),
-    manifest.pistes ? get(manifest.pistes, 'json') : [],
-    manifest.lifts ? get(manifest.lifts, 'json') : [],
+    level(manifest.terrain.near, got.near),
+    level(manifest.terrain.far, got.far),
+    loadMask(new URL(manifest.masks.file, base)).then((m) => { got.masks(1); return m; }),
+    manifest.pistes ? get(manifest.pistes, 'json', got.pistes) : (got.pistes(1), []),
+    manifest.lifts ? get(manifest.lifts, 'json', got.lifts) : (got.lifts(1), []),
   ]);
   if (masks.width !== near.level.width || masks.height !== near.level.height) {
     throw new Error(`loadResort: mask ${masks.width}×${masks.height} does not match near grid`);

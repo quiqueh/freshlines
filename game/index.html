@@ -246,6 +246,29 @@
       white-space: pre; pointer-events: none; display: none;
     }
     body.touch #debug { left: 70px; }
+
+    /* loading: quiet, like the other screens: the name over a still of the mountain that comes next, behind
+       the same pale veil, and under the name one snowflake turning (the script before app.js). Then it all
+       fades, and the mountain is there, the same shot, moving */
+    #loader { position: fixed; inset: 0; z-index: 10; overflow: hidden; background: linear-gradient(#4f84bd, #9fb6cb 52%, #e6e9ee 52%, #d9dce2); transition: opacity 0.7s cubic-bezier(0.22, 1, 0.36, 1); }
+    #loader.out { opacity: 0; pointer-events: none; }
+    /* the still: the home screen's first frame, from the resort (resorts/<id>/cover.jpg, 16:9, and
+       cover-phone.jpg, a phone sideways, for screens 2:1 and wider). Cover fit, like the camera: a screen
+       narrower than the picture sees the same height, its sides cut */
+    #loader .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity 0.4s ease-out; }
+    #loader .cover.in img { opacity: 1; }
+    #loader .quiet {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: var(--veil); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); color: var(--ink-soft);
+    }
+    #loader h1 { margin: 0; font-weight: 300; font-size: clamp(32px, 6vw, 52px); letter-spacing: 0.02em; color: var(--ink); }
+    /* the logo's snowflake, turning slowly (on the compositor: it keeps turning while the page is busy) */
+    #loader .flake { display: block; margin-top: 34px; width: 22px; height: 22px; overflow: visible; animation: loader-spin 7s linear infinite; }
+    @keyframes loader-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #loader, #loader img { transition-duration: 0.2s; }
+      #loader .flake { animation: none; }
+    }
   </style>
   <!-- vintage ski-poster capitals for the finish banner and piste signs (markers.js) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -260,6 +283,35 @@
   </script>
 </head>
 <body>
+  <div id="loader" role="progressbar" aria-label="Loading the mountain" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <picture class="cover"><source media="(min-aspect-ratio: 2/1)" srcset="../resorts/lamolina/cover-phone.jpg"><img src="../resorts/lamolina/cover.jpg" alt="" onload="this.parentNode.classList.add('in')"></picture>
+    <script>
+      // the still of the resort in the address (as app.js reads it; La Molina's is in the markup, so it comes
+      // at once); a resort without one keeps the sky behind
+      (() => {
+        const id = (new URLSearchParams(location.search).get('resort') || 'lamolina').replace(/[^a-z0-9_-]/gi, '');
+        if (id === 'lamolina') return;
+        const pic = document.currentScript.previousElementSibling, at = `../resorts/${id}/`;
+        pic.querySelector('source').srcset = at + 'cover-phone.jpg';
+        pic.querySelector('img').src = at + 'cover.jpg';
+      })();
+    </script>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <!-- the logo's snowflake: six arms, a V near each tip -->
+      <symbol id="flake" viewBox="-12 -12 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path id="flake-arm" d="M0 0V-10M-2.8-8.6 0-6 2.8-8.6"/>
+          <use href="#flake-arm" transform="rotate(60)"/><use href="#flake-arm" transform="rotate(120)"/>
+          <use href="#flake-arm" transform="rotate(180)"/><use href="#flake-arm" transform="rotate(240)"/>
+          <use href="#flake-arm" transform="rotate(300)"/>
+        </g>
+      </symbol>
+    </svg>
+    <div class="quiet">
+      <h1>Freshlines</h1>
+      <svg class="flake" aria-hidden="true"><use href="#flake"/></svg>
+    </div>
+  </div>
   <div id="veil">
     <canvas id="map" aria-label="Piste map: where you are on the run"></canvas>
     <h1 id="title">Freshlines</h1>
@@ -290,11 +342,46 @@
     // Then the loading screen says so and offers a way out, instead of 'Loading the mountain…' for ever.
     // app.js calls __load.failed(words, { label, href }) with what it knows, and __load.done() once its first
     // screen is up; whatever it can't catch itself (it never ran, or stopped half-way) lands here too.
+    // While it loads (#loader), a snowflake turns under the name; the game's modules say how far they've got
+    // with __load.progress(part, 0..1) (js/progress.js: the code as each module arrives, the terrain, the
+    // trees and the riders by the byte, making the mountain step by step, the shaders compiling), which goes
+    // to screen readers and __load.trace. When done() says the game is ready: a moment, and it fades away.
+    // ?loadhold keeps the screen up (to look at it).
     (() => {
       const veil = document.getElementById('veil'), hint = document.getElementById('hint'), retry = document.getElementById('retry');
       let loading = true;
+
+      // ---- the loading screen ----
+      const loader = document.getElementById('loader');
+      const WEIGHT = { code: 0.1, terrain: 0.15, trees: 0.27, build: 0.2, riders: 0.2, shaders: 0.08 }; // ≈ how long each takes
+      const got = {}, trace = []; // trace: [ms, part, fraction] as they came (for a look in the console)
+      let ready = false, pct = 0;
+      const hold = new URLSearchParams(location.search).has('loadhold');
+      const handOver = () => {
+        setTimeout(() => {
+          loader.classList.add('out');
+          setTimeout(() => loader.remove(), 800);
+        }, 450);
+      };
+      const progress = (part, f) => {
+        if (!(part in WEIGHT) || ready) return;
+        got[part] = Math.max(got[part] || 0, Math.min(1, Math.max(0, +f || 0)));
+        if (trace.length < 400) trace.push([Math.round(performance.now()), part, +got[part].toFixed(3)]);
+        const n = Math.round(100 * Math.min(1, Object.keys(WEIGHT).reduce((s, k) => s + WEIGHT[k] * (got[k] || 0), 0)));
+        if (n > pct) loader.setAttribute('aria-valuenow', pct = n);
+      };
+      // the code: each module counts as it arrives (how many there are is only known once they're all in)
+      let modules = 0;
+      try {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) if (/\.js($|\?)/.test(e.name)) modules++;
+          progress('code', modules / (modules + 12));
+        }).observe({ type: 'resource', buffered: true });
+      } catch { /* no resource timing: the code counts when it's all in */ }
+
       const failed = (words = "The mountain didn't load. Check your connection, then try again.", { label = 'Try again', href = '' } = {}) => {
         if (!loading || veil.classList.contains('failed')) return; // the first words stand
+        loader.remove(); // the words, at once
         veil.inert = false;
         veil.classList.remove('hidden');
         veil.classList.add('failed');
@@ -305,8 +392,14 @@
         retry.focus({ preventScroll: true });
       };
       // loaded after all (the trouble wasn't the game's): the screen is the game's again
-      const done = () => { loading = false; veil.classList.remove('failed'); hint.removeAttribute('role'); };
-      window.__load = { failed, done };
+      const done = () => {
+        loading = false; veil.classList.remove('failed'); hint.removeAttribute('role');
+        for (const k in WEIGHT) progress(k, 1);
+        loader.setAttribute('aria-valuenow', 100);
+        ready = true;
+        if (!hold) handOver();
+      };
+      window.__load = { failed, done, progress, trace };
       addEventListener('error', () => failed());
       addEventListener('unhandledrejection', () => failed());
     })();

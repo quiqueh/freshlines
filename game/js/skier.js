@@ -2,7 +2,8 @@
 // The same interface as the snowboarder (rider.js createRider), so the cameras and app work with either.
 // Resort-agnostic.
 //
-// createSkier(look) -> { object3d, place(state, dt, snap), eyePosition(out, forward), clearOfBody(p), setFirstPerson(on) }
+// createSkier(look, { onProgress }) -> { object3d, place(state, dt, snap), eyePosition(out, forward), clearOfBody(p), setFirstPerson(on), ready }
+// (onProgress(0..1): how much of the skier mesh has arrived; ready: settled once it's on, or failed)
 // Frame: origin on the snow between the boots, -z = ski tips, +x = right, +y = up, rolled onto the edge.
 import * as THREE from 'three';
 import { createSkierPoser, SKI_BODY } from './skier-pose.js';
@@ -167,7 +168,7 @@ function buildPole(mat, gripMat) {
   return { group: g, shaft, basket };
 }
 
-export function createSkier(look) {
+export function createSkier(look, { onProgress } = {}) {
   const group = new THREE.Group();
   const poser = createSkierPoser(undefined, { jump: FEATURES.jump });
   const tricks = createTrickView();
@@ -184,12 +185,12 @@ export function createSkier(look) {
   for (const p of poles) { group.add(p.group); p.group.visible = false; }
 
   let skinned = null, headVisible = true;
-  loadSkinnedSkier(SKIER_GLB, look).then((r) => {
+  const ready = loadSkinnedSkier(SKIER_GLB, look, onProgress).then((r) => {
     skinned = r;
     r.setHeadVisible(headVisible);
     group.add(r.object3d);
     for (const p of poles) p.group.visible = true;
-  }).catch((err) => console.warn('skier: no skier mesh:', err.message));
+  }).catch((err) => { onProgress?.(1); console.warn('skier: no skier mesh:', err.message); });
 
   const riderUp = new THREE.Vector3(0, 1, 0);
   const basis = new THREE.Matrix4(), roll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1), yAxis = new THREE.Vector3(0, 1, 0), xAxis = new THREE.Vector3(1, 0, 0);
@@ -323,5 +324,5 @@ export function createSkier(look) {
     return p;
   }
 
-  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view };
+  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view, ready };
 }
