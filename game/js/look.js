@@ -1,6 +1,6 @@
 // The look: real sun, sky, environment light, shadows, aerial perspective, snow material.
 //
-// createLook({ renderer, scene, resort, date }) -> {
+// createLook({ renderer, scene, resort, date, nearShadow }) -> {
 //   setDate(date), setWeather(conditions), date, sunDirection (THREE.Vector3, towards the sun), sunElevation, sunAzimuth,
 //   update(camera, dt)          call every frame before render (sky + sun shadow box follow the camera)
 //   snowMaterial(params)        terrain material (terrain.js calls it)
@@ -37,6 +37,11 @@ const LOOK = {
   mieH0: 1000,             // haze referenced to the valley floor (Val d'Aran ~1,000 m)
   aerialScale: 1.0,
   shadow: { half: 700, mapSize: 4096, distance: 5000, bias: -0.00015, normalBias: 0.6 },
+  // the second map, sharp, around the camera and the rider (?near=0 leaves it out): 50 m wide, 2.4 cm a texel
+  // (its mapSize is half the wide one's). Bias in metres, tiny: the board lies on the snow, and a bigger one eats
+  // the lowest centimetres of its shadow (the snow can't shade itself: the terrain isn't in this map).
+  // With it the wide map is redrawn every few frames only, or at once when the view jumps
+  nearShadow: { half: 25, ahead: 16, bias: 0.012, normalBias: 0.004, wideEvery: 3, wideJump: 15 },
   terrainShadowSize: 2048,     // far sun-visibility texture: ~10 m/texel over ±10 km
   // overcast deck: its light on the ground as a share of a clear day's (sun + sky) at the same hour.
   // Below the real ~25%: the eye (and a camera) adapts; we keep one exposure for every weather.
@@ -172,7 +177,7 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 // =====================================================================================
 
-export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}) {
+export function createLook({ renderer, scene, resort, date, shadowMapSize, nearShadow = true } = {}) {
   const manifest = resort?.manifest ?? resort;
   const { lat, lon } = manifest.origin;
   const tz = manifest.timezone || 'UTC';
@@ -226,6 +231,23 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}
   sun.shadow.bias = S.bias;
   sun.shadow.normalBias = S.normalBias;
   scene.add(sun, sun.target);
+  // the near map hangs on a second, black light (three draws one shadow map per light); the shaders shine the
+  // first light only and read both maps for it (installNearShadow)
+  let sunNear = null;
+  const SN = LOOK.nearShadow;
+  if (nearShadow) {
+    installNearShadow();
+    sunNear = new THREE.DirectionalLight(0x000000, 0);
+    sunNear.name = 'sun-near';
+    sunNear.castShadow = true;
+    const sh = sunNear.shadow, cam = sun.shadow.camera;
+    sh.mapSize.setScalar(S.mapSize / 2);
+    Object.assign(sh.camera, { left: -SN.half, right: SN.half, top: SN.half, bottom: -SN.half, near: cam.near, far: cam.far });
+    sh.bias = -SN.bias / (cam.far - cam.near);
+    sh.normalBias = SN.normalBias;
+    sun.shadow.autoUpdate = false; // redrawn when update() says so
+    scene.add(sunNear, sunNear.target); // after the sun: three keeps the order
+  }
 
   // ---- environment: sky without disc + snow-lit ground hemisphere -> PMREM ----
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -295,6 +317,8 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}
     terrain: null, shadowRTs: null,
   };
   const sunDirection = new THREE.Vector3(0, 1, 0);
+  const wideAt = new THREE.Vector3(1e9, 0, 0); // where the wide shadow map was last drawn (with the near one on)
+  let wideAge = 0;                             // frames since
   atmosphereUniforms.uSunDirW.value = sunDirection;
   atmosphereUniforms.tNoise = terrainUniforms.tNoise;
 
@@ -318,6 +342,8 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}
     sun.color.setRGB(sunRGB[0] / m, sunRGB[1] / m, sunRGB[2] / m, THREE.LinearSRGBColorSpace);
     sun.intensity = sunRGB.every((c) => c <= 1e-6) || cloud > 0.999 ? 0 : m * clear;
     sun.shadow.intensity = 1 - cloud;
+    if (sunNear) sunNear.shadow.intensity = sun.shadow.intensity;
+    wideAt.set(1e9, 0, 0); // the sun moved: redraw the wide shadow map
     state.sunE = sun.intensity;
     state.sunRGB = sunRGB.map((c) => c * clear);
 
@@ -434,22 +460,32 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}
     if (layer && (camera.position.y < layer.top) !== state.envSide) useEnv(camera.position.y < layer.top);
     sky.position.copy(camera.position);
     sky.material.uniforms.uObserverH.value = camera.position.y;
-    // shadow box: centred a little ahead of the camera, snapped to shadow texels so
-    // shadow edges don't crawl as the camera moves
     camera.getWorldDirection(_fwd); _fwd.y = 0;
     if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
     _fwd.normalize();
-    _c.copy(camera.position).addScaledVector(_fwd, S.half * 0.4);
     _x.crossVectors(UP, sunDirection);
     if (_x.lengthSq() < 1e-8) _x.set(1, 0, 0);
     _x.normalize();
     _y.crossVectors(sunDirection, _x).normalize();
-    const texel = (2 * S.half) / S.mapSize;
+    aimShadow(sun, camera, S.half * 0.4, (2 * S.half) / S.mapSize);
+    if (sunNear) {
+      aimShadow(sunNear, camera, SN.ahead, (2 * SN.half) / sunNear.shadow.mapSize.x);
+      if (++wideAge >= SN.wideEvery || wideAt.distanceTo(sun.target.position) > SN.wideJump) {
+        sun.shadow.needsUpdate = true;
+        wideAge = 0;
+        wideAt.copy(sun.target.position);
+      }
+    }
+  }
+  // a light's shadow box: centred a little ahead of the camera, snapped to shadow texels so
+  // shadow edges don't crawl as the camera moves
+  function aimShadow(light, camera, ahead, texel) {
+    _c.copy(camera.position).addScaledVector(_fwd, ahead);
     const ax = _c.dot(_x), ay = _c.dot(_y);
     _c.addScaledVector(_x, Math.round(ax / texel) * texel - ax).addScaledVector(_y, Math.round(ay / texel) * texel - ay);
-    sun.target.position.copy(_c);
-    sun.position.copy(_c).addScaledVector(sunDirection, S.distance);
-    sun.target.updateMatrixWorld();
+    light.target.position.copy(_c);
+    light.position.copy(_c).addScaledVector(sunDirection, S.distance);
+    light.target.updateMatrixWorld();
   }
 
   // ---- materials ----
@@ -560,7 +596,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize } = {}
     setDate, setWeather, clearAir, sunDirection, update, snowMaterial, applyAtmosphere, attachTerrain, info,
     /** trees.js: rect {xmin,xmax,zmin,zmax} where 3D trees stand, or null. */
     setTreeArea(r) { terrainUniforms.uTreeRect.value.set(r ? r.xmin : 0, r ? r.zmin : 0, r ? r.xmax : 0, r ? r.zmax : 0); },
-    sun, sky, tune: LOOK, atmosphereUniforms, terrainUniforms,
+    sun, sunNear, sky, tune: LOOK, atmosphereUniforms, terrainUniforms,
     floatLinear: renderer.extensions.has('OES_texture_float_linear'),
     get date() { return state.date; },
     get sunElevation() { return state.elevation; },
@@ -601,6 +637,43 @@ function installAgxLook({ power, saturation }) {
 	float agxLuma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
 	color = agxLuma + ${saturation.toFixed(4)} * ( color - agxLuma );`);
   THREE.ShaderChunk.tonemapping_pars_fragment = chunk.replace(CUSTOM, agx);
+}
+
+// The near shadow map (createLook nearShadow). Every material that takes the sun's shadow gets it: three's
+// getShadow, asked for the sun's wide map, answers with the near one where that covers (a soft change over the
+// outer tenth of its box), and only the first light, the sun, shines.
+// The terrain isn't in the near map (terrain.js): so sharp, the shade on a slope the sun just grazes would show the
+// mesh's own triangles. There the snow takes its hillside shade from the terrain's sun visibility, which is smooth
+// (SMOOTH_HILLSHADE, shaders/snow.glsl.js), and everything else from the wide map, whose bias is too big for a rider to shade itself.
+function installNearShadow() {
+  const C = THREE.ShaderChunk, GET = 'float getShadow( sampler2D', LOOP = 'i < NUM_DIR_LIGHTS;';
+  if (C.shadowmap_pars_fragment.includes('getShadowMap(')) return; // already installed
+  if (!C.shadowmap_pars_fragment.includes(GET) || !C.lights_fragment_begin.includes(LOOP)) throw new Error('look.js: three shadow chunks changed; update installNearShadow');
+  C.lights_fragment_begin = C.lights_fragment_begin.replace(LOOP, 'i < 1;');
+  C.shadowmap_pars_fragment = C.shadowmap_pars_fragment.replace(GET, 'float getShadowMap( sampler2D') + /* glsl */`
+#ifdef USE_SHADOWMAP
+float getShadow( sampler2D wideMap, vec2 size, float intensity, float bias, float radius, vec4 coord ) {
+	float near = 0.0, shadow = 1.0;
+	#if NUM_DIR_LIGHT_SHADOWS > 1
+		vec2 inside = min( vDirectionalShadowCoord[ 1 ].xy, 1.0 - vDirectionalShadowCoord[ 1 ].xy );
+		near = smoothstep( 0.0, 0.1, min( inside.x, inside.y ) );
+		if ( near > 0.0 ) {
+			DirectionalLightShadow n = directionalLightShadows[ 1 ];
+			shadow = getShadowMap( directionalShadowMap[ 1 ], n.shadowMapSize, n.shadowIntensity, n.shadowBias, n.shadowRadius, vDirectionalShadowCoord[ 1 ] );
+		}
+	#endif
+	#ifdef SMOOTH_HILLSHADE
+		shadow *= mix( 1.0, gTerrainShadow, intensity );
+		if ( near == 1.0 ) return shadow;
+	#endif
+	float wide = getShadowMap( wideMap, size, intensity, bias, radius, coord );
+	#ifndef SMOOTH_HILLSHADE
+		shadow = min( shadow, wide );
+	#endif
+	return mix( wide, shadow, near );
+}
+#endif
+`;
 }
 
 function makeSky(sharedUniforms, disc, observerH) {

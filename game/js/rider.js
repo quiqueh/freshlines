@@ -6,6 +6,7 @@ import { createPoser } from './rider-pose.js';
 import { loadSkinnedRider } from './rider-skinned.js';
 import { createStabilizer, keepClear } from './view-stabilizer.js';
 import { createTrickView } from './trick-view.js';
+import { createChaseHand } from './chase-hand.js';
 import { FEATURES } from './features.js';
 
 // The rigged rider mesh; if it's missing or fails to load, the code figure stays.
@@ -17,10 +18,10 @@ export function createRider(look, { onProgress } = {}) {
   const group = new THREE.Group();
   const model = createRiderModel(look);
   group.add(model.object3d);
-  const poser = createPoser(undefined, { jump: FEATURES.jump, expr: FEATURES.expr });
+  const poser = createPoser(undefined, { jump: FEATURES.jump, expr: FEATURES.expr, body: FEATURES.body, joints: FEATURES.joints });
   const tricks = createTrickView();
   let skinned = null, headVisible = true;
-  const ready = loadSkinnedRider(RIDER_GLB, look, onProgress).then((r) => {
+  const ready = loadSkinnedRider(RIDER_GLB, look, onProgress, { belly: FEATURES.belly }).then((r) => {
     skinned = r;
     r.setHeadVisible(headVisible);
     model.object3d.add(r.object3d); // same frame as the board (rider-model.js root)
@@ -174,7 +175,23 @@ export function createFirstPersonCam(camera) {
   return { update };
 }
 
-// Chase camera: behind and above the rider, looking along the travel direction and
+// The Behind camera, held by a friend riding after you (chase-hand.js says where it is; this puts it there).
+export function createHandCam(camera, heightAt) {
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const hand = createChaseHand({ heightAt, calm });
+  const Y = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3();
+  function update(s, dt, snap = false) {
+    const c = hand.update(s, dt, snap), h = Math.cos(c.pitch);
+    dir.set(Math.sin(c.yaw) * h, Math.sin(c.pitch), -Math.cos(c.yaw) * h);
+    camera.position.set(c.x, c.y, c.z);
+    camera.up.copy(Y).applyAxisAngle(dir, c.roll);
+    camera.lookAt(dir.add(camera.position));
+    if (Math.abs(camera.fov - c.fov) > 1e-3) { camera.fov = c.fov; camera.updateProjectionMatrix(); }
+  }
+  return { update };
+}
+
+// The old one (?cam=0). Chase camera: behind and above the rider, looking along the travel direction and
 // partly down the fall line. Smoothed; never goes below the snow.
 // A drone just behind (your call 2026-11-27: on the phone the rider was too small): 4 m back, 2 m up,
 // looking a little down past the rider, who fills about a third of the view's height (was 7.5 m back,

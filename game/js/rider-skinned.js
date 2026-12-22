@@ -1,21 +1,22 @@
 // A rigged rider mesh (GLB, humanoid skeleton) driven every frame by rider-pose.js.
 // The board, bindings and highbacks stay the code ones (rider-model.js); this replaces the figure.
 //
-// loadSkinnedRider(url, look, onProgress) -> Promise<{ object3d, apply(pose), info }> (onProgress(0..1) as the GLB arrives)
+// loadSkinnedRider(url, look, onProgress, { belly }) -> Promise<{ object3d, apply(pose), info }> (onProgress(0..1) as the GLB arrives)
 //   The GLB must be a humanoid in a rest A- or T-pose, Y up, metres, facing +Z (glTF convention).
 //   Bones are found by name (Mixamo-style names and common variants); see BONES.
 //
 // How it is posed (no animation clips): each frame every bone goes back to its rest rotation,
 // then, top-down, bones are re-aimed in the rider frame (-z nose, +x toes, +y up):
-//   hips    placed at the pose's hip point (scaled to this mesh's leg length), turned a little
-//   spine   the torso twist (towards the nose) and bend (towards the toes) spread over the chain
+//   hips    placed at the pose's hip point (scaled to this mesh's leg length), turned a little, bent and tilted
+//   spine   the torso twist (towards the nose), bend (towards the toes) and side lean spread over the chain, from the hips' own
 //   neck/head  turned to look down the line, kept level
-//   arms    upper arm and forearm aimed like the code figure's arms (balance / spread / tuck)
+//   arms    shoulder, upper arm, forearm and hand aimed as rider-pose.js armAim says; its palm turned over by `roll`
 //   legs    two-bone IK (rider-pose.js solveLeg) from the hip joints to ankles on the bindings,
 //           knees towards the toes; feet turned to the binding angles and flat on the board
+//   belly   the jacket's front filled out as far as the body folds at the hips (addBelly)
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { solveLeg, BODY } from './rider-pose.js';
+import { solveLeg, armAim, armOverSnow, bellyOut, BODY } from './rider-pose.js';
 
 const BINDING_DEG = [15, -6]; // must match rider-model.js
 const BONES = {
@@ -187,13 +188,44 @@ export async function loadRig(url, look, { yaw = 0, legTint = null, name = 'rig'
   };
 }
 
-export async function loadSkinnedRider(url, look, onProgress) {
+// The jacket keeps its belly. Its bottom front hangs mostly on the thighs, so raised knees dragged it into the body
+// and he looked as if he held his breath (hem 19 cm out from the spine standing, 9-10 in a deep turn).
+// One corrective shape, in the rest pose (model space: +z front, +y up): the front pushed out, and its lower half
+// also down, so the hem slides along the thighs instead of lifting off them. Returns set(metres).
+const HEM = [0.815, 0.833], MID = 0.98, CHEST = 1.27; // m, rest heights: the jacket's hem, the middle of the belly, where it ends
+function addBelly(model) {
+  const { smoothstep } = THREE.MathUtils, meshes = [];
+  model.traverse((o) => {
+    if (!o.isSkinnedMesh) return;
+    const g = o.geometry, p = g.attributes.position, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+    const isArm = o.skeleton.bones.map((b) => /arm|hand/i.test(b.name)), d = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      let arm = 0;
+      for (let k = 0; k < 4; k++) if (isArm[si.getComponent(i, k)]) arm += sw.getComponent(i, k);
+      const y = p.getY(i), low = 1 - smoothstep(y, HEM[1], MID); // 1 at the hem, 0 from the middle of the belly up
+      const out = smoothstep(y, ...HEM) * (1 - smoothstep(y, MID, CHEST)) * (1 - 0.5 * low) * smoothstep(p.getZ(i), 0, 0.15) * Math.max(0, 1 - 2 * arm);
+      d[i * 3 + 2] = out;
+      d[i * 3 + 1] = -1.4 * low * out;
+    }
+    g.morphAttributes.position = [new THREE.BufferAttribute(d, 3)];
+    g.morphTargetsRelative = true;
+    o.updateMorphTargets();
+    meshes.push(o);
+  });
+  return (m) => { for (const o of meshes) o.morphTargetInfluences[0] = m; };
+}
+
+export async function loadSkinnedRider(url, look, onProgress, { belly = true } = {}) {
   // glTF faces +Z; the rider faces +X (toe side), left side to the nose. Pants: a bit more khaki than the
   // mesh's texture (your note)
   const rig = await loadRig(url, look, { yaw: Math.PI / 2, legTint: new THREE.Vector3(0.94, 0.9, 0.72), name: 'rider-skinned', onProgress });
-  const { holder, B, rest, spineChain, ankleY, legScale, aim, setWorldQuat, wp } = rig;
+  const { holder, B, rest, spineChain, ankleY, legScale, aim, setWorldQuat, wp, wq } = rig;
+  const setBelly = belly ? addBelly(rig.model) : null;
+  const chestTop = (B.neck || B.head).parent;
+  const FINGERS = 0.17, TIP_OVER = 0.04; // m: wrist to fingertips; the least they keep over the snow
+  const TIP = [0, -0.94, 0.35]; // where the fingers point in the rest pose (rider frame, z to the arm's own side; measured on the mesh)
   const soleLift = 0.012 + 0.02; // board thickness + binding baseplate (rider-model.js)
-  const q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e = new THREE.Euler();
+  const q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion(), e = new THREE.Euler(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3();
 
   function apply(pose) {
     rig.begin();
@@ -209,33 +241,48 @@ export async function loadSkinnedRider(url, look, onProgress) {
     const hw = B.hips.getWorldPosition(new THREE.Vector3()).add(delta.applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(holder.matrixWorld)));
     B.hips.position.copy(hw.applyMatrix4(pInv));
     B.hips.updateMatrixWorld(true);
-    setWorldQuat(B.hips, q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.3 * pose.torsoTwist).multiply(rest.hips.q.clone()));
+    const hipYaw = pose.hipYaw ?? 0.3 * pose.torsoTwist, hipPitch = pose.hipPitch || 0, hipTilt = pose.hipTilt || 0, lean = pose.torsoLean || 0;
+    setWorldQuat(B.hips, q.setFromEuler(e.set(-hipTilt, hipYaw, -hipPitch, 'YZX')).multiply(rest.hips.q.clone()));
 
     // spine: twist and bend spread over the chain (relative to rest, in the rider frame)
     const chain = spineChain.map((_, i) => 'spine' + i);
     chain.forEach((k, i) => {
       const f = (i + 1) / chain.length;
-      e.set(0, pose.torsoTwist * f, -pose.torsoPitch * f, 'YZX');
+      e.set(-(hipTilt + (lean - hipTilt) * f), pose.torsoTwist * f, -(hipPitch + (pose.torsoPitch - hipPitch) * f), 'YZX');
       setWorldQuat(B[k], q.setFromEuler(e).multiply(rest[k].q.clone()));
     });
     // head: look down the line, level
     for (const k of ['neck', 'head']) if (B[k]) {
       e.set(0, k === 'head' ? pose.headYaw : (pose.headYaw + pose.torsoTwist) / 2, 0, 'YZX');
-      setWorldQuat(B[k], q.setFromEuler(e).multiply(rest[k].q.clone()));
+      q.setFromEuler(e);
+      if (pose.headLean) q.premultiply(q2.setFromAxisAngle(v3.set(0, 0, 1), k === 'head' ? pose.headLean : pose.headLean / 2));
+      setWorldQuat(B[k], q.multiply(rest[k].q.clone()));
     }
 
     // arms: directions in the torso frame (as rider-model.js), rotated with the chest
-    const chestRot = q2.setFromEuler(e.set(0, pose.torsoTwist, -pose.torsoPitch, 'YZX')).clone();
-    for (const [side, up, fore, z] of [[-1, 'lUpArm', 'lForeArm', -1], [1, 'rUpArm', 'rForeArm', 1]]) {
-      // front arm (z -1, towards the nose) leads turns, the rear arm trails
-      const s = pose.armSpread, fw = pose.armForward - z * (pose.armLead || 0);
-      const dir = new THREE.Vector3(Math.sin(fw) * 0.6, -Math.cos(s), z * Math.sin(s)).normalize().applyQuaternion(chestRot);
+    const chestRot = q2.setFromEuler(e.set(-lean, pose.torsoTwist, -pose.torsoPitch, 'YZX')).clone();
+    for (const [side, up, fore] of [[-1, 'lUpArm', 'lForeArm'], [1, 'rUpArm', 'rForeArm']]) {
+      const A = armAim(pose, side < 0 ? 0 : 1), dir = new THREE.Vector3(...A.up).applyQuaternion(chestRot);
+      const fdir = new THREE.Vector3(...A.fore).applyQuaternion(chestRot);
+      if (A.shrug && B[up].parent !== chestTop) { // a raised arm lifts its shoulder with it
+        setWorldQuat(B[up].parent, q.setFromAxisAngle(v3.set(1, 0, 0).applyQuaternion(chestRot), -side * A.shrug).multiply(wq(B[up].parent)));
+      }
       const sh = wp(B[up]);
       const upLen = rest[up].p.distanceTo(rest[fore].p);
+      const handKey = side < 0 ? 'lHand' : 'rHand', hdir = new THREE.Vector3(...A.hand).applyQuaternion(chestRot);
+      const snow = pose.snow && B[handKey] ? pose.snow : null;
+      if (snow) { // kept over the snow: the arm turned at the shoulder, whole
+        const arm = dir.clone().multiplyScalar(upLen).addScaledVector(fdir, rest[fore].p.distanceTo(rest[handKey].p));
+        q.setFromUnitVectors(v3.copy(arm).normalize(), v4.set(...armOverSnow(pose, side < 0 ? 0 : 1, sh, arm)));
+        for (const d of [dir, fdir, hdir]) d.applyQuaternion(q);
+        // ...and the wrist bent back as far as the fingertips need
+        const wrist = arm.applyQuaternion(q).add(sh), up = v3.set(-Math.sin(snow.edge), Math.cos(snow.edge), 0);
+        const least = Math.min(0.5, (TIP_OVER - wrist.dot(up)) / FINGERS), is = hdir.dot(up);
+        if (is < least) hdir.lerp(hdir.clone().addScaledVector(up, -is).normalize().multiplyScalar(Math.sqrt(1 - least * least)).addScaledVector(up, least), snow.w).normalize();
+      }
       let elbow = sh.clone().addScaledVector(dir, upLen);
-      const handKey = side < 0 ? 'lHand' : 'rHand';
       // a hand reaching for a point (pose.hands: a hand on the snow): two-bone IK to it, blended by w
-      const reach = pose.hands?.[side < 0 ? 0 : 1];
+      const reach = snow ? null : pose.hands?.[side < 0 ? 0 : 1];
       let wrist = null;
       if (reach && reach.w > 0 && B[handKey]) {
         const T = new THREE.Vector3(reach.x * legScale, ankleY + soleLift + (reach.y - BODY.ankleY), reach.z);
@@ -245,26 +292,41 @@ export async function loadSkinnedRider(url, look, onProgress) {
         wrist = T;
       }
       aim(up, fore, elbow);
-      const fdir = dir.clone().lerp(new THREE.Vector3(1, 0, 0).applyQuaternion(chestRot), 0.35).normalize();
       if (B[handKey]) {
         const free = wp(B[fore]).addScaledVector(fdir, 0.3);
         aim(fore, handKey, wrist ? free.lerp(wrist, reach.w) : free);
+        // the hand: as much off the forearm's line as the pose has it (not the one reaching for the snow)
+        q.setFromUnitVectors(fdir, hdir);
+        if (wrist) q.slerp(q3.identity(), Math.min(1, reach.w));
+        setWorldQuat(B[handKey], q.multiply(wq(B[handKey])));
+        // ...and its palm turned over, the forearm taking half of it. The front hand about its own fingers: they stay where they
+        // are, over the snow. The rear one (cocked back, that way) nearer the forearm's line: its wrist comes out straight
+        if (A.roll) {
+          const hq = wq(B[handKey]), axis = v4.set(TIP[0], TIP[1], side * TIP[2]).normalize().applyQuaternion(q.copy(hq).multiply(q3.copy(rest[handKey].q).invert()));
+          if (side > 0) axis.lerp(hdir, 0.65).normalize();
+          hq.premultiply(q3.setFromAxisAngle(axis, side * A.roll));
+          setWorldQuat(B[fore], q.setFromAxisAngle(fdir, side * A.roll / 2).multiply(wq(B[fore])));
+          setWorldQuat(B[handKey], hq);
+        }
       }
     }
 
     // legs: IK to the bindings (front = left foot, towards the nose)
     const pole = { x: 1, y: 0, z: 0 };
+    let thighs = 0; // how far they are raised to the front, both together
     [['lUpLeg', 'lLeg', 'lFoot', 0], ['rUpLeg', 'rLeg', 'rFoot', 1]].forEach(([up, lo, foot, k]) => {
       const f = pose.feet[k];
       const ankle = { x: f.x * legScale, y: ankleY + soleLift + (f.y - BODY.ankleY), z: f.z };
       const hj = wp(B[up]);
       const knee = solveLeg(hj, ankle, rest[up].p.distanceTo(rest[lo].p), rest[lo].p.distanceTo(rest[foot].p), pole);
+      thighs += Math.atan2(knee.x - hj.x, hj.y - knee.y);
       aim(up, lo, knee);
       aim(lo, foot, ankle);
       // foot flat on the board, turned to the binding angle
       const ang = (k === 0 ? 1 : -1) * BINDING_DEG[k] * Math.PI / 180 + (k === 1 ? pose.rearFree * 0.6 : 0);
       setWorldQuat(B[foot], q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang).multiply(rest[foot].q.clone()));
     });
+    setBelly?.(bellyOut(thighs / 2 + hipPitch));
   }
 
   return {

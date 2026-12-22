@@ -231,7 +231,8 @@ if (vBD < ${MIN_DEPTH.toFixed(3)} || vBDist > ${NEAR.toFixed(1)}) discard;`)
     return m;
   };
   const berm = new THREE.Mesh(bGeo, snowMat(false));
-  berm.frustumCulled = false; berm.receiveShadow = true; berm.castShadow = true; berm.name = 'trench-berm';
+  // casts nothing: on hard snow the strip is there but not drawn (MIN_DEPTH, in its shader only), and its shadow showed
+  berm.frustumCulled = false; berm.receiveShadow = true; berm.name = 'trench-berm';
   berm.renderOrder = 0.9; // transparent pass, before the opening: where it overhangs the lip, no hole is cut
   // crumbs: small lumps of snow lying beside the berm
   const CRUMBS = 4000;

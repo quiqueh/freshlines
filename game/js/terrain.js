@@ -114,6 +114,9 @@ export function createTerrain(resort, look) {
     mesh.name = name;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    // in the wide shadow map only (look.js installNearShadow says why)
+    mesh.onBeforeShadow = (r, o, c, shadowCamera) => { if (shadowCamera === look.sunNear?.shadow.camera) geo.setDrawRange(0, 0); };
+    mesh.onAfterShadow = () => geo.setDrawRange(0, Infinity);
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
     stats.tiles++;

@@ -6,7 +6,7 @@
 // createRiderModel(look) -> { object3d, apply(pose) }
 // Frame (rider.js): -z = nose, +x = toe side, +y = up; origin on the board's top surface.
 import * as THREE from 'three';
-import { BODY, solveLeg } from './rider-pose.js';
+import { BODY, solveLeg, armAim } from './rider-pose.js';
 
 const BOARD = { half: 0.78, contact: 0.6, waist: 0.125, wide: 0.145, thick: 0.012, rise: 0.05 };
 const BINDING_DEG = [15, -6]; // front, rear (duck stance)
@@ -344,22 +344,19 @@ export function createRiderModel(look) {
     });
     // torso: twist towards the nose, then bend forward towards the facing direction
     torso.position.set(hip.x, hip.y + 0.02, hip.z);
-    torso.rotation.set(0, pose.torsoTwist, -pose.torsoPitch, 'YZX');
+    torso.rotation.set(-(pose.torsoLean || 0), pose.torsoTwist, -pose.torsoPitch, 'YZX');
     // head: looks down the line (yaw relative to the torso), level-ish
     head.rotation.set(0, pose.headYaw - pose.torsoTwist, pose.torsoPitch * 0.6, 'YZX');
     // arms (torso frame: +x forward of the chest, z along the shoulders, -z = front side)
     for (const a of arms) {
       const sh = v3(0.0, 0.56, a.side * 0.2);
-      // front arm (side -1, towards the nose) leads turns, the rear arm trails
-      const s = pose.armSpread, fw = pose.armForward - a.side * (pose.armLead || 0);
-      const dir = new THREE.Vector3(Math.sin(fw) * 0.6, -Math.cos(s), a.side * Math.sin(s)).normalize();
+      const A = armAim(pose, a.side < 0 ? 0 : 1), dir = new THREE.Vector3(...A.up), fdir = new THREE.Vector3(...A.fore), hdir = new THREE.Vector3(...A.hand);
       const elbow = v3(sh.x + dir.x * 0.29, sh.y + dir.y * 0.29, sh.z + dir.z * 0.29);
-      const fdir = dir.clone().lerp(new THREE.Vector3(1, 0, 0), 0.35).normalize();
       const hand = v3(elbow.x + fdir.x * 0.27, elbow.y + fdir.y * 0.27, elbow.z + fdir.z * 0.27);
       setLimb(a.upper, sh, elbow);
       a.shoulder.position.set(sh.x, sh.y, sh.z); a.elbowJ.position.set(elbow.x, elbow.y, elbow.z);
       setLimb(a.fore, elbow, hand);
-      a.glove.position.set(hand.x + fdir.x * 0.05, hand.y + fdir.y * 0.05, hand.z + fdir.z * 0.05);
+      a.glove.position.set(hand.x + hdir.x * 0.05, hand.y + hdir.y * 0.05, hand.z + hdir.z * 0.05);
       a.glove.quaternion.copy(a.fore.quaternion);
     }
   }

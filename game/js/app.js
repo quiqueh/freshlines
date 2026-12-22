@@ -30,7 +30,7 @@ import { createInput } from './input.js';
 import { createTouch } from './touch.js';
 import { createResolution } from './resolution.js';
 import { distanceToEdge } from './heightfield.js';
-import { createRider, createChaseCam, createFirstPersonCam } from './rider.js';
+import { createRider, createChaseCam, createHandCam, createFirstPersonCam } from './rider.js';
 import { createSkier } from './skier.js';
 import { trickName } from './trick-view.js';
 import { FEATURES } from './features.js';
@@ -127,7 +127,7 @@ try { const k = RUNS.findIndex((r) => String(r.osm_way) === localStorage.getItem
 if (params.get('run')) { const k = RUNS.findIndex((r) => sameName(r.name, params.get('run'))); if (k >= 0) runIdx = k; } // ?run=olimpica is Olímpica
 M.run = RUNS[runIdx];
 document.title = `${M.run.name} · ${M.name}`;
-const look = createLook({ renderer, scene, resort, shadowMapSize: PHONE ? 2048 : undefined });
+const look = createLook({ renderer, scene, resort, shadowMapSize: PHONE ? 2048 : undefined, nearShadow: FEATURES.near });
 const terrain = createTerrain(resort, look);
 await built();
 scene.add(terrain.object3d);
@@ -239,7 +239,7 @@ function figure(id) {
 }
 let rider = figure(ride);
 await built();
-const chase = createChaseCam(camera, terrain.heightAt);
+const chase = (FEATURES.cam ? createHandCam : createChaseCam)(camera, terrain.heightAt);
 const firstPerson = createFirstPersonCam(camera);
 // view: chase (behind) or first person (eyes); C switches, remembered between visits
 let view = 'chase';
@@ -674,7 +674,7 @@ renderer.setAnimationLoop(() => {
   document.body.classList.toggle('riding', mode === 'riding');
   touch?.update();
   if (mode === 'home') home.update(frame);
-  else { rider.place(board.state, frame); updateCamera(frame); }
+  else { rider.place(board.state, frame); if (mode !== 'paused') updateCamera(frame); } // paused: the picture holds still
   markers.update(now / 1000, camera);
   people.update(frame * (mode === 'riding' || mode === 'finished' ? SIM : 1), board.state, camera);
   boulders.update(camera);

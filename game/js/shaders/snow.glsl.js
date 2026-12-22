@@ -196,6 +196,7 @@ float gDirectScale = 1.0; // canopy self-shadowing: tree crowns shade each other
 float gGlint = 0.0;
 vec3 gGlintN = vec3(0.0, 0.0, 1.0);
 float gTerrainShadow = 1.0;
+#define SMOOTH_HILLSHADE // the near shadow map leaves the hillside's shade to gTerrainShadow (look.js installNearShadow)
 float gShadowMapW = 1.0;
 uniform vec4 uTreeRect;         // where 3D trees stand (trees.js): xmin, zmin, xmax, zmax
 uniform vec2 uTreePaint;        // camera distance range over which the painted canopy returns

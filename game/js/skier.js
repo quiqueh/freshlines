@@ -156,6 +156,11 @@ function buildSki(mats, bindingMat, bindingBlue) {
   return g;
 }
 
+// a pole's shaft is thinner than a texel of the sharp shadow map (look.js nearShadow, 2.4 cm): drawn wider there,
+// or only its basket cast, a stray smudge on the snow
+const shaftDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+shaftDepth.onBeforeCompile = (shader) => { shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz *= 3.0;'); };
+
 function buildPole(mat, gripMat) {
   const g = new THREE.Group();                                 // origin at the grip, pole along -y
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.006, 1, 6), mat);
@@ -164,6 +169,7 @@ function buildPole(mat, gripMat) {
   grip.position.y = -0.065;
   const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.006, 10), gripMat);
   for (const m of [shaft, grip, basket]) m.castShadow = true;
+  shaft.customDepthMaterial = shaftDepth;
   g.add(shaft, grip, basket);
   return { group: g, shaft, basket };
 }

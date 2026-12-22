@@ -34,6 +34,8 @@ const DRAG = { towerH: 6.5, sag: 0.008 };
 // Poles are a few centimetres wide: from ~60 m on they'd fall below a pixel and flicker away.
 // This keeps them at least MIN_PX wide on screen (thicker only in the distance, not up close).
 const MIN_PX = 1.6;
+// The resort has thousands: drawn in patches of ground, so those out of sight (and out of reach of a shadow map) are skipped.
+const POLE_PATCH = 800; // m
 const viewH = { value: 1080 }, _size = new THREE.Vector2();
 function minWidth(mat) {
   mat.onBeforeCompile = (shader) => {
@@ -65,25 +67,35 @@ export function createMarkers({ resort, terrain, look }) {
   if (poles.length) {
     const body = new THREE.CylinderGeometry(0.035, 0.04, 2.0, 6, 1); body.translate(0, 1.0, 0);
     const band = new THREE.CylinderGeometry(0.037, 0.037, 0.25, 6, 1); band.translate(0, 1.6, 0);
-    const bodyMesh = new THREE.InstancedMesh(body, atm(minWidth(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }))), poles.length);
-    const bandMesh = new THREE.InstancedMesh(band, atm(minWidth(new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.4 }))), poles.length);
+    const bodyMat = atm(minWidth(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 })));
+    const bandMat = atm(minWidth(new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.4 })));
     const c = new THREE.Color(), n = new THREE.Vector3(), nn = { x: 0, y: 1, z: 0 };
-    poles.forEach((pl, i) => {
-      // planted vertically, leaning a little downhill like poles in settled snow
-      terrain.normalAt(pl.x, pl.z, nn);
-      n.set(nn.x * 0.15, 1, nn.z * 0.15).normalize();
-      q.setFromUnitVectors(up, n);
-      m4.compose(p.set(pl.x, pl.y - 0.3, pl.z), q, s.set(1, 1, 1));
-      bodyMesh.setMatrixAt(i, m4); bandMesh.setMatrixAt(i, m4);
-      bodyMesh.setColorAt(i, c.setHex(POLE_COLOURS[pl.colour]));
-    });
-    for (const mesh of [bodyMesh, bandMesh]) {
-      mesh.castShadow = true; mesh.receiveShadow = true;
-      mesh.onBeforeRender = (r) => { viewH.value = r.getDrawingBufferSize(_size).y; };
-      mesh.computeBoundingSphere();
-      group.add(mesh);
+    const patches = new Map();
+    for (const pl of poles) {
+      const key = `${Math.floor(pl.x / POLE_PATCH)},${Math.floor(pl.z / POLE_PATCH)}`;
+      if (!patches.has(key)) patches.set(key, []);
+      patches.get(key).push(pl);
     }
-    bodyMesh.name = 'poles'; bandMesh.name = 'pole-bands';
+    for (const patch of patches.values()) {
+      const bodyMesh = new THREE.InstancedMesh(body, bodyMat, patch.length);
+      const bandMesh = new THREE.InstancedMesh(band, bandMat, patch.length);
+      patch.forEach((pl, i) => {
+        // planted vertically, leaning a little downhill like poles in settled snow
+        terrain.normalAt(pl.x, pl.z, nn);
+        n.set(nn.x * 0.15, 1, nn.z * 0.15).normalize();
+        q.setFromUnitVectors(up, n);
+        m4.compose(p.set(pl.x, pl.y - 0.3, pl.z), q, s.set(1, 1, 1));
+        bodyMesh.setMatrixAt(i, m4); bandMesh.setMatrixAt(i, m4);
+        bodyMesh.setColorAt(i, c.setHex(POLE_COLOURS[pl.colour]));
+      });
+      for (const mesh of [bodyMesh, bandMesh]) {
+        mesh.castShadow = true; mesh.receiveShadow = true;
+        mesh.onBeforeRender = (r) => { viewH.value = r.getDrawingBufferSize(_size).y; };
+        mesh.computeBoundingSphere();
+        group.add(mesh);
+      }
+      bodyMesh.name = 'poles'; bandMesh.name = 'pole-bands';
+    }
   }
 
   // ---------- lifts ----------
