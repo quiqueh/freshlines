@@ -1,0 +1,87 @@
+// The menu: Freshlines' rows of words, the chosen one underlined, but big and bold, beside the rider instead of over them. Styles: menu.css.
+//
+// createMenu({ title, logo, place, flag, choices, chosen, keys, onPick, onStart, onAgain }) -> { open(paused), close(), key(event), move(dx, dy), press(), isOpen }
+//   title    the game's name, drawn as the picture logo (its address); place: the mountain's, under it, with flag { src, alt } beside it
+//   choices  mountain-choices.js CHOICES;  chosen { [choice id]: option id }
+//   onPick(choice id, option id): at once, the picture behind changes while you choose
+//   onStart: Start, or Resume with the ride held (open(true)); onAgain: Start again, only then
+//   key(event): true if it was the menu's. move, press: the same for a gamepad
+const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+export function createMenu({ title, logo, place, flag, choices, chosen, keys = '', onPick, onStart, onAgain }) {
+  const picked = { ...chosen };
+  const rows = choices.map((c) => {
+    const label = make('span', { className: 'lbl', id: `menu-${c.id}`, textContent: c.label });
+    const buttons = c.options.map((o) => {
+      const b = make('button', { type: 'button', textContent: o.label });
+      b.setAttribute('role', 'radio');
+      b.addEventListener('click', () => pick(c, o.id));
+      return b;
+    });
+    const el = make('div', { className: 'row' }, label, make('div', { className: 'opts' }, ...buttons));
+    el.setAttribute('role', 'radiogroup');
+    el.setAttribute('aria-labelledby', label.id);
+    return { c, el, buttons };
+  });
+  const start = make('button', { type: 'button', className: 'start' }), again = make('button', { type: 'button', className: 'again', textContent: 'Start again' });
+  const el = make('section', { id: 'menu', inert: true }, make('h1', {}, make('img', { src: logo, alt: title })), make('p', { className: 'place' }, place, ...(flag ? [make('img', flag)] : [])), make('div', { className: 'rows' }, ...rows.map((r) => r.el)), make('div', { className: 'acts' }, start, again), make('p', { className: 'keys', textContent: keys }));
+  el.setAttribute('aria-label', 'Menu');
+  start.addEventListener('click', () => onStart());
+  again.addEventListener('click', () => onAgain());
+  document.body.append(el);
+
+  const chosenIn = (r) => r.buttons[r.c.options.findIndex((o) => o.id === picked[r.c.id])];
+  function mark() {
+    for (const r of rows) r.buttons.forEach((b, i) => { const on = r.c.options[i].id === picked[r.c.id]; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
+  }
+  function pick(c, id) {
+    if (picked[c.id] === id) return;
+    picked[c.id] = id;
+    mark();
+    onPick(c.id, id);
+  }
+  mark();
+
+  // where the keyboard or the gamepad is: a row, or below them the buttons; -1 before either was used
+  let at = -1, isOpen = false;
+  el.addEventListener('focusin', (e) => { at = rows.findIndex((r) => r.el.contains(e.target)); if (at < 0) at = rows.length; });
+  function move(dx, dy) {
+    if (dy) {
+      at = at < 0 ? (dy > 0 ? 0 : rows.length) : Math.min(rows.length, Math.max(0, at + dy));
+      (rows[at] ? chosenIn(rows[at]) : start).focus();
+    } else if (at < 0) move(0, 1);
+    else if (rows[at]) {
+      const r = rows[at], i = r.buttons.indexOf(chosenIn(r)), to = Math.min(r.buttons.length - 1, Math.max(0, i + dx));
+      pick(r.c, r.c.options[to].id);
+      r.buttons[to].focus();
+    } else (dx > 0 && !again.hidden ? again : start).focus();
+  }
+  const press = () => (document.activeElement === again ? onAgain : onStart)();
+
+  return {
+    move, press,
+    key(e) {
+      const go = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
+      if (go) { move(...go); return true; }
+      if (!/^(Enter|NumpadEnter|Space)$/.test(e.code)) return false;
+      if (e.code === 'Space' && el.contains(e.target)) return false; // (Space presses the button it is on)
+      if (e.target === again || e.target === start) return false;    // (so does Enter)
+      onStart();
+      return true;
+    },
+    open(paused = false) {
+      isOpen = true; at = -1;
+      start.textContent = paused ? 'Resume' : 'Start';
+      again.hidden = !paused;
+      el.inert = false;
+      el.classList.add('on');
+    },
+    close() {
+      isOpen = false;
+      if (el.contains(document.activeElement)) document.activeElement.blur(); // (or Space, to jump, would press it again)
+      el.inert = true;
+      el.classList.remove('on');
+    },
+    get isOpen() { return isOpen; },
+  };
+}

@@ -1,0 +1,77 @@
+/* The mountain's menu (js/menu.js): Freshlines' rows of words and its underline, in the capitals of its piste signs, as big as they go.
+   It stands on snow light beside the rider, never over them: what you choose shows on the mountain while you choose it. */
+#menu {
+  --menu-word: clamp(26px, 3.1vw, 44px); --menu-side: clamp(24px, 4.6vw, 84px); --orange: #dc4e12; /* (his jacket) */
+  position: fixed; inset: 0; z-index: 4; box-sizing: border-box; padding: clamp(20px, 5vh, 56px) var(--menu-side);
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  font-family: "Bebas Neue", "Oswald", "Arial Narrow", sans-serif; font-synthesis: none; color: var(--ink); user-select: none; -webkit-user-select: none;
+  background: linear-gradient(to right, rgba(236, 241, 246, 0.95), rgba(236, 241, 246, 0.86) 34%, rgba(236, 241, 246, 0) 66%);
+  opacity: 0; visibility: hidden; transform: translateX(-28px); pointer-events: none;
+  transition: opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1), transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s 0.5s;
+}
+#menu.on { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+#menu.on > * { pointer-events: auto; }
+/* the name: its letters' tops are the mountain's own ridge (assets/carena.svg); under it, the mountain */
+#menu h1 { margin: 0; line-height: 0; }
+#menu h1 img { display: block; width: clamp(200px, min(37vw, 120vh - 440px), 600px); height: auto; }
+#menu .place { display: flex; align-items: center; gap: 0.42em; margin: 0.5em 0 clamp(12px, 3vh, 32px); font-size: clamp(20px, min(2.5vw, 4.2vh), 38px); line-height: 1; letter-spacing: 0.03em; }
+#menu .place img { height: 0.74em; aspect-ratio: 3 / 2; margin-top: -0.08em; } /* (as tall as the capitals) */
+#menu .rows { display: grid; grid-template-columns: max-content max-content; column-gap: clamp(16px, 2.2vw, 34px); row-gap: clamp(0px, 0.6vh, 8px); }
+#menu .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+#menu .lbl { font-size: calc(0.5 * var(--menu-word)); letter-spacing: 0.04em; color: var(--ink-soft); transition: color 0.2s ease; }
+#menu .row:focus-within .lbl { color: var(--ink); }
+#menu .opts { display: flex; column-gap: calc(0.62 * var(--menu-word)); }
+#menu button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+#menu .opts button {
+  position: relative; padding: 0.2em 0 0.24em; font-size: var(--menu-word); line-height: 1; letter-spacing: 0.01em; white-space: nowrap;
+  color: rgba(31, 42, 54, 0.6); transition: color 0.2s ease;
+}
+#menu .opts button::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0.12em; height: max(4px, 0.12em); background: var(--orange);
+  transform: scaleX(0); transform-origin: left; transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+#menu .opts button:hover, #menu .opts button[aria-checked="true"] { color: var(--ink); }
+#menu .opts button[aria-checked="true"]::after { transform: none; }
+#menu button:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; border-radius: 2px; }
+#menu .acts { display: flex; align-items: center; gap: 28px; margin-top: clamp(16px, 4.4vh, 44px); }
+#menu .start {
+  padding: 0.36em 1.5em 0.3em; border-radius: 2em; font-size: var(--menu-word); line-height: 1; letter-spacing: 0.02em; color: var(--snow); background: var(--ink);
+  transition: background-color 0.2s ease;
+}
+#menu .start:hover { background: #34465a; }
+#menu .start:active, #menu .again:active { transform: translateY(1px); }
+#menu .again { padding: 0.4em 0.1em; font-size: calc(0.72 * var(--menu-word)); line-height: 1; letter-spacing: 0.02em; }
+#menu .again:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
+#menu .again[hidden] { display: none; }
+#menu .keys { margin: clamp(12px, 2.6vh, 24px) 0 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; white-space: pre-wrap; color: var(--ink-soft); }
+@media (pointer: coarse) { #menu .keys { display: none; } }
+
+/* a phone sideways: every row a thumb high, Start under the other thumb */
+@media (max-height: 500px) and (min-aspect-ratio: 1/1) {
+  #menu { --menu-word: clamp(22px, 6.6vh, 27px); --menu-side: max(24px, env(safe-area-inset-left)); padding-block: 10px; }
+  #menu h1 img { width: clamp(150px, 50vh, 210px); }
+  #menu .place { margin: 6px 0 4px; font-size: 17px; }
+  #menu .rows { row-gap: 0; }
+  #menu .opts button { padding-block: 0.36em 0.4em; }
+  #menu .opts button::after { bottom: 0.26em; }
+  #menu .acts { position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: 18px; margin: 0; flex-direction: row-reverse; }
+  #menu .start { font-size: 30px; }
+  #menu .again { font-size: 22px; color: var(--ink); text-shadow: 0 0 10px rgba(238, 242, 246, 0.95), 0 0 3px rgba(238, 242, 246, 0.9); }
+  #menu .keys { display: none; }
+}
+/* upright: the name up in the sky, the rider, the choices below */
+@media (max-aspect-ratio: 1/1) {
+  #menu {
+    --menu-word: clamp(21px, 6.3vw, 40px); --menu-side: clamp(18px, 5vw, 56px); justify-content: flex-end; transform: translateY(28px);
+    --logo: min(58vw, 26vh); --logo-top: max(18px, env(safe-area-inset-top));
+    background: linear-gradient(to top, rgba(236, 241, 246, 0.96), rgba(236, 241, 246, 0.88) 46%, rgba(236, 241, 246, 0) 62%), linear-gradient(to bottom, rgba(236, 241, 246, 0.7), rgba(236, 241, 246, 0) 20%);
+  }
+  #menu h1 { position: absolute; top: var(--logo-top); }
+  #menu h1 img { width: var(--logo); }
+  #menu .place { position: absolute; top: calc(var(--logo-top) + 0.294 * var(--logo) + 8px); margin: 0; font-size: clamp(20px, 2.6vh, 32px); }
+  #menu .rows { column-gap: 14px; }
+  #menu .opts { column-gap: calc(0.5 * var(--menu-word)); }
+  #menu .opts button { padding-block: 0.42em 0.46em; }
+  #menu .opts button::after { bottom: 0.3em; }
+}
+@media (prefers-reduced-motion: reduce) { #menu, #menu * , #menu .opts button::after { transition-duration: 0.01s; } #menu { transform: none; } }

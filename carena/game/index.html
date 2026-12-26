@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Carena</title>
+  <link rel="icon" href="data:,">
+  <!-- tasks/plan-puigpedros.md. It opens at the top with the menu (js/menu.js, tasks/menu.md), and at the bottom you are at the top again. js/mountain.js -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="menu.css">
+  <style>
+    /* white until the rider is dressed too */
+    body:not(.dressed) #menu { visibility: hidden; }
+    body:not(.dressed) #fade, body:not(.dressed) #say { opacity: 1; }
+    :root { --ink: #1f2a36; --ink-soft: rgba(31, 42, 54, 0.72); --snow: #eef2f6; }
+    html, body { margin: 0; height: 100%; background: #a9bfdc; overflow: hidden; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; color: var(--ink); }
+    canvas { display: block; }
+    ::selection { background: var(--ink); color: var(--snow); }
+
+    /* white between one lap and the next, and until the first picture is ready */
+    #fade { position: fixed; inset: 0; z-index: 2; background: var(--snow); opacity: 0; pointer-events: none; transition: opacity 0.9s ease; }
+    #fade.on { opacity: 1; }
+
+    /* the only words: the keys, until you go; or what went wrong */
+    #say {
+      position: fixed; z-index: 3; left: 16px; right: 16px; bottom: 9vh; margin: 0 auto; max-width: 52ch; text-align: center; text-wrap: balance;
+      font-size: 14px; line-height: 1.6; letter-spacing: 0.02em; color: var(--ink); text-shadow: 0 1px 14px rgba(255, 255, 255, 0.95), 0 0 3px rgba(255, 255, 255, 0.7);
+      opacity: 0; transition: opacity 0.7s ease; pointer-events: none;
+    }
+    #say.on { opacity: 1; }
+    #say.failed { bottom: 46vh; font-size: 16px; }
+
+    /* back to the top, and the menu, at any moment: there while the mouse moves, always on a touch screen */
+    #top, #open-menu {
+      position: fixed; z-index: 1; top: 14px; right: 14px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+      display: grid; place-items: center; color: var(--ink); background: rgba(238, 242, 246, 0.72); opacity: 0; transition: opacity 0.4s ease, background-color 0.2s ease;
+    }
+    #open-menu { right: 68px; }
+    #top svg, #open-menu svg { width: 22px; height: 22px; }
+    #top.on, #open-menu.on, #top:focus-visible, #open-menu:focus-visible { opacity: 1; }
+    #top:hover, #open-menu:hover { background: rgba(238, 242, 246, 0.95); }
+    #top:focus-visible, #open-menu:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    body.choosing #top, body.choosing #open-menu { display: none; }
+    body.still { cursor: none; }
+
+    /* phone: thumb controls while riding (touch.js). Faint ink, not white: they sit on snow */
+    #touch { position: fixed; inset: 0; display: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    #touch.on { display: block; }
+    #touch .ring, #touch .dot, #touch .btn { position: absolute; left: 0; top: 0; border-radius: 50%; box-sizing: border-box; }
+    #touch .ring {
+      border: 1.5px solid rgba(31, 42, 54, 0.22); background: rgba(255, 255, 255, 0.08);
+      opacity: 0.6; transition: opacity 0.25s ease;
+    }
+    #touch .dot {
+      width: 40px; height: 40px; border: 1.5px solid rgba(31, 42, 54, 0.3); background: rgba(255, 255, 255, 0.28);
+      opacity: 0.6; transition: opacity 0.25s ease;
+    }
+    #touch.held .ring, #touch.held .dot { opacity: 1; }
+    #touch .btn {
+      display: flex; align-items: center; justify-content: center;
+      border: 1.5px solid rgba(31, 42, 54, 0.22); background: rgba(255, 255, 255, 0.12);
+      color: rgba(31, 42, 54, 0.72); font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase;
+      transition: background-color 0.12s ease, transform 0.12s ease;
+    }
+    #touch .btn.pressed { background: rgba(255, 255, 255, 0.4); transform: scale(0.94); }
+    html { touch-action: manipulation; } /* no double-tap zoom */
+    #touch { z-index: 1; }
+    /* one button, over the thumb controls: Freshlines' pause, in its place. It opens the menu, and Start again is there */
+    body.touch #top { display: none; }
+    body.touch #open-menu { z-index: 2; right: 16px; box-sizing: border-box; border: 1.5px solid rgba(31, 42, 54, 0.22); background: rgba(255, 255, 255, 0.12); }
+    body.touch #open-menu svg { display: none; }
+    body.touch #open-menu::before, body.touch #open-menu::after { content: ''; position: absolute; top: 14px; width: 4px; height: 13px; border-radius: 1px; background: rgba(31, 42, 54, 0.55); }
+    body.touch #open-menu::before { left: 15px; } body.touch #open-menu::after { right: 15px; }
+    body.touch #debug { left: 70px; }
+    #turn {
+      display: none; position: fixed; inset: 0; z-index: 10; align-items: center; justify-content: center;
+      background: #e6ecf2; color: var(--ink); font-size: 15px; letter-spacing: 0.04em;
+    }
+    @media (orientation: portrait) { body.touch #turn { display: flex; } }
+
+    #debug {
+      position: fixed; z-index: 3; left: 12px; top: 12px; display: none; margin: 0; padding: 8px 10px; white-space: pre;
+      font: 11px/1.5 ui-monospace, Menlo, monospace; color: var(--ink); background: rgba(238, 242, 246, 0.8); border-radius: 4px;
+    }
+    @media (prefers-reduced-motion: reduce) { #say, #top, #open-menu { transition-duration: 0.01s; } }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="fade" class="on"></div>
+  <div id="say" role="status" class="on">Loading the mountain…</div>
+  <button type="button" id="top" aria-label="Back to the top" title="Back to the top (R)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14M12 20V9.5M7 14l5-5 5 5"/></svg>
+  </button>
+  <button type="button" id="open-menu" aria-label="Menu" title="Menu (Esc)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>
+  </button>
+  <pre id="debug"></pre>
+  <div id="turn">Turn your phone sideways</div>
+  <script>
+    // it can fail before the game has a say (no network, no WebGL, a file that didn't arrive): then say so
+    (() => {
+      let up = false;
+      const failed = (words = "The mountain didn't load. Check your connection, then reload the page.") => {
+        if (up) return;
+        const el = document.getElementById('say');
+        el.textContent = words;
+        el.className = 'on failed';
+        el.setAttribute('role', 'alert');
+        up = true;
+      };
+      window.__load = { failed, done() { up = true; } };
+      addEventListener('error', () => failed());
+      addEventListener('unhandledrejection', () => failed());
+    })();
+  </script>
+  <script>
+    // (today's clothes aren't needed under the sculpted rider's)
+    { const at = new URL(location.href); if (!at.searchParams.has('clothes')) { at.searchParams.set('clothes', '0'); history.replaceState(null, '', at); } }
+  </script>
+  <script type="module" src="js/mountain.js" onerror="__load.failed()"></script>
+<script type="module">
+// the sculpted rider in place of today's
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+try {
+  const [H, S] = await Promise.all([import('./him/him.js'), import('./him/rider-style.js')]);
+  while (!window.__game?.rider) await wait(50);
+  const G = window.__game; await G.rider.ready;
+  window.__him = await H.wearHim(G, 'him/him-hands/');
+  S.dress(G); S.set({ flat: 0.65, mid: 0.62, form: 0.3, rim: 0.5 });
+} finally { document.body.classList.add('dressed'); }
+</script>
+</body>
+</html>
