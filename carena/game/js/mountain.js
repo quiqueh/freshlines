@@ -259,8 +259,8 @@ const wild = ANIMALS === '0' || !course.wildlife ? null : await (async () => {
 })();
 const lap = createLap({ finish: course.finish, route, ground: (x, z) => distanceToEdge(terrain.heightField.near, x, z), aside: 210, behind: 30, fade: FADE_S });
 
-const soundMix = createSoundMix({ lifts: resort.lifts, jumpSound: true, clear: true });
-const sound = createSound();
+const soundMix = createSoundMix({ lifts: resort.lifts, jumpSound: true, crunchy: true });
+const sound = createSound({ crunchy: true });
 const MUTED = 'mountain.muted';
 try { sound.setMuted(localStorage.getItem(MUTED) === '1'); } catch { /* storage blocked */ }
 

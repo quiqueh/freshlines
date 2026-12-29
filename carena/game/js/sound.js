@@ -2,7 +2,7 @@
 // built grain by grain (scratch.js) (no audio files). sound-mix.js says how loud
 // and how bright each sound should be; this file plays it. Quiet by design. Resort-agnostic.
 //
-// createSound({ context }) -> {
+// createSound({ context, crunchy }) -> {
 //   start()            call from a key press or click: browsers only allow sound after one
 //   update(levels)     levels from sound-mix.js, every frame (also plays its one-off sounds:
 //                      landing thump, skating step, chairlift creak)
@@ -10,6 +10,7 @@
 //   setActive(on)      false: fade everything out (intro, pause, finish screen, hidden tab)
 //   context, muted, info()
 // }
+// crunchy: the levels have a `crunch`: the snow grain by grain (scratch.js 'snow')
 // context: an AudioContext (default) or an OfflineAudioContext for checks.
 
 import { makeScratch } from './scratch.js';
@@ -17,7 +18,7 @@ import { makeScratch } from './scratch.js';
 const MASTER = 0.45;   // overall loudness: quiet and natural
 // the scratch texture against the old filtered-noise grit it replaces: the same loudness at the same
 // levels (RMS, both rendered with an OfflineAudioContext at 30 km/h)
-const GRIT_TRIM = 3.4;
+const GRIT_TRIM = 3.4, CRUNCH_TRIM = 3.4;
 // the whistle is a narrow band (bandpass Q 9): ~1/12 of the wind's energy at the same gain, so it gets a lift here
 const WHISTLE_TRIM = 3;
 const SMOOTH = 0.06;   // s, time constant for level changes (no zipper noise, still quick)
@@ -34,10 +35,12 @@ function noiseBuffer(ctx, seconds = 4) {
 const SCRATCH_RATE = 48000;
 let scratchSamples = null;
 const getScratch = () => (scratchSamples ??= makeScratch({ kind: 'ground', sampleRate: SCRATCH_RATE, seconds: 3, seed: 11 }).samples);
+let snowSamples = null;
+const getSnow = () => (snowSamples ??= makeScratch({ kind: 'snow', sampleRate: SCRATCH_RATE, seconds: 5, seed: 23 }).samples);
 
-export function createSound({ context = null } = {}) {
+export function createSound({ context = null, crunchy = false } = {}) {
   let ctx = context, graph = null, muted = false, active = false;
-  if (typeof setTimeout === 'function') setTimeout(getScratch, 0);
+  if (typeof setTimeout === 'function') setTimeout(() => { getScratch(); if (crunchy) getSnow(); }, 0);
   const last = { wind: 0, carve: 0, scrape: 0, breeze: 0, grit: 0, grind: 0 };
 
   function build() {
@@ -70,20 +73,23 @@ export function createSound({ context = null } = {}) {
     // breeze: faint, dark, slowly breathing
     const breezeG = voice(0.9, [filter('lowpass', 380, 0.4)], wobble(0.0004, 1, 2));
     // carve: a smooth hiss in the high band, a slight flutter from the snow's texture
-    const carveLP = filter('lowpass', 4000, 0.5), carveHP = filter('highpass', 1400, 0.5);
-    const carveG = voice(1.1, [carveHP, carveLP], wobble(0.004, 30, 0.6));
+    const carveLP = filter('lowpass', 4000, 0.5);
+    const carveG = voice(1.1, [filter('highpass', 1400, 0.5), carveLP], wobble(0.004, 30, 0.6));
     // scrape: a band of noise made grainy by fast random loudness (the edge chattering on the snow)
     const scrapeBP = filter('bandpass', 1200, 0.9);
     const scrapeG = voice(0.8, [scrapeBP], wobble(0.02, 60, 2.5));
 
     // bare ground: the base scratching over dry grass and earth: a scratch texture (scratch.js: thousands of
     // tiny grains, not static), looped, played faster with speed, a lowpass for the brightness
-    const samples = getScratch();
-    const buf = c.createBuffer(1, samples.length, SCRATCH_RATE);
-    buf.copyToChannel(samples, 0);
-    const gritSrc = c.createBufferSource(); gritSrc.buffer = buf; gritSrc.loop = true; gritSrc.start(0, Math.random() * 2.5);
-    const grit = { src: gritSrc, lp: filter('lowpass', 7000, 0.5), g: gain() };
-    gritSrc.connect(grit.lp).connect(grit.g).connect(bus);
+    const grains = (samples) => {
+      const buf = c.createBuffer(1, samples.length, SCRATCH_RATE);
+      buf.copyToChannel(samples, 0);
+      const s = c.createBufferSource(); s.buffer = buf; s.loop = true; s.start(0, Math.random() * 2.5);
+      const one = { src: s, lp: filter('lowpass', 7000, 0.5), g: gain() };
+      s.connect(one.lp).connect(one.g).connect(bus);
+      return one;
+    };
+    const grit = grains(getScratch()), crunch = crunchy ? grains(getSnow()) : null; // (crunch: an edge in Carena's snow)
     // rock: a harsher grind, lower and rougher, the edge chattering on stone (your call: keep this one)
     const grindG = voice(0.7, [filter('bandpass', 900, 1.4), filter('peaking', 2600, 2.0)], wobble(0.03, 50, 3.0));
 
@@ -91,7 +97,7 @@ export function createSound({ context = null } = {}) {
     const loadBP = filter('bandpass', 400, 1.2);
     const loadG = voice(0.6, [loadBP, filter('lowpass', 1800, 0.5)], wobble(0.03, 40, 2.2));
 
-    graph = { master, bus, noise, windLP, windG, whistleBP, whistleG, breezeG, carveLP, carveHP, carveG, scrapeBP, scrapeG, grit, grindG, loadBP, loadG };
+    graph = { master, bus, noise, windLP, windG, whistleBP, whistleG, breezeG, carveLP, carveG, scrapeBP, scrapeG, grit, crunch, grindG, loadBP, loadG };
   }
 
   function start() {
@@ -181,13 +187,18 @@ export function createSound({ context = null } = {}) {
     if (l.load) { set(graph.loadG.gain, l.load.gain, 0.04); set(graph.loadBP.frequency, l.load.cutoff, 0.08); }
     set(graph.windG.gain, l.wind.gain); set(graph.windLP.frequency, l.wind.cutoff, 0.15);
     if (l.whistle) { set(graph.whistleG.gain, WHISTLE_TRIM * l.whistle.gain, 0.4); set(graph.whistleBP.frequency, l.whistle.freq, 0.8); }
-    set(graph.carveG.gain, l.carve.gain); set(graph.carveLP.frequency, l.carve.cutoff, 0.1); set(graph.carveHP.frequency, l.carve.from, 0.1);
+    set(graph.carveG.gain, l.carve.gain); set(graph.carveLP.frequency, l.carve.cutoff, 0.1);
     set(graph.scrapeG.gain, l.scrape.gain, 0.04); set(graph.scrapeBP.frequency, l.scrape.cutoff, 0.1);
     set(graph.breezeG.gain, l.breeze, 0.5);
     if (l.grit) {
       set(graph.grit.g.gain, GRIT_TRIM * l.grit.gain, 0.05);
       set(graph.grit.lp.frequency, 2 * l.grit.cutoff, 0.1);
       set(graph.grit.src.playbackRate, l.grit.rate ?? 1, 0.15);
+    }
+    if (l.crunch && graph.crunch) {
+      set(graph.crunch.g.gain, CRUNCH_TRIM * l.crunch.gain, 0.05);
+      set(graph.crunch.lp.frequency, l.crunch.cutoff, 0.1);
+      set(graph.crunch.src.playbackRate, l.crunch.rate, 0.15);
     }
     set(graph.grindG.gain, l.grind || 0, 0.05);
     last.wind = l.wind.gain; last.carve = l.carve.gain; last.scrape = l.scrape.gain; last.breeze = l.breeze;

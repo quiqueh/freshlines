@@ -1,5 +1,5 @@
-// Scratch texture: a few seconds of a base or skis scratching over bare ground (dry earth and grass),
-// built grain by grain (no audio files). Pure JS, no imports: runs in Node tests; sound.js loops the result.
+// Scratch texture: a few seconds of a base or skis scratching over bare ground (dry earth and grass), or of an edge
+// crunching through snow, built grain by grain (no audio files). Pure JS, no imports: runs in Node tests; sound.js loops the result.
 //
 // A real scratch is not smooth noise but a fast, irregular train of tiny separate impacts: grit catching
 // and breaking off. Here each grain is a short, sharply decaying ring at its own pitch; they come in
@@ -9,6 +9,7 @@
 //
 // makeScratch({ kind, sampleRate, seconds, seed }) -> { samples: Float32Array, grains }
 //   kind 'ground': dry earth and grass: dense, fine, bright grains over a soft low brush
+//   kind 'snow': an edge in soft snow: fewer, rounder, lower grains in stronger bunches, a crunch and not a hiss
 //   (rock keeps its own sound in sound.js: your call, after hearing both)
 //   samples: RMS ~ RMS (below), never past +-PEAK
 
@@ -26,6 +27,12 @@ const KINDS = {
     big: 0.02,                  // share of grains that are big
     chips: 0,                   // share of grains that are low chips
     body: { level: 0.22, cutoff: 260 },
+  },
+  snow: {
+    rate: 700, cluster: 0.95, hop: [0.02, 0.07],
+    pitch: [700, 3600], decay: [0.0003, 0.0014], noisy: 0.6,
+    big: 0.05, chips: 0,
+    body: { level: 0.2, cutoff: 500 },
   },
 };
 
