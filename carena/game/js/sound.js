@@ -70,8 +70,8 @@ export function createSound({ context = null } = {}) {
     // breeze: faint, dark, slowly breathing
     const breezeG = voice(0.9, [filter('lowpass', 380, 0.4)], wobble(0.0004, 1, 2));
     // carve: a smooth hiss in the high band, a slight flutter from the snow's texture
-    const carveLP = filter('lowpass', 4000, 0.5);
-    const carveG = voice(1.1, [filter('highpass', 1400, 0.5), carveLP], wobble(0.004, 30, 0.6));
+    const carveLP = filter('lowpass', 4000, 0.5), carveHP = filter('highpass', 1400, 0.5);
+    const carveG = voice(1.1, [carveHP, carveLP], wobble(0.004, 30, 0.6));
     // scrape: a band of noise made grainy by fast random loudness (the edge chattering on the snow)
     const scrapeBP = filter('bandpass', 1200, 0.9);
     const scrapeG = voice(0.8, [scrapeBP], wobble(0.02, 60, 2.5));
@@ -91,7 +91,7 @@ export function createSound({ context = null } = {}) {
     const loadBP = filter('bandpass', 400, 1.2);
     const loadG = voice(0.6, [loadBP, filter('lowpass', 1800, 0.5)], wobble(0.03, 40, 2.2));
 
-    graph = { master, bus, noise, windLP, windG, whistleBP, whistleG, breezeG, carveLP, carveG, scrapeBP, scrapeG, grit, grindG, loadBP, loadG };
+    graph = { master, bus, noise, windLP, windG, whistleBP, whistleG, breezeG, carveLP, carveHP, carveG, scrapeBP, scrapeG, grit, grindG, loadBP, loadG };
   }
 
   function start() {
@@ -181,7 +181,7 @@ export function createSound({ context = null } = {}) {
     if (l.load) { set(graph.loadG.gain, l.load.gain, 0.04); set(graph.loadBP.frequency, l.load.cutoff, 0.08); }
     set(graph.windG.gain, l.wind.gain); set(graph.windLP.frequency, l.wind.cutoff, 0.15);
     if (l.whistle) { set(graph.whistleG.gain, WHISTLE_TRIM * l.whistle.gain, 0.4); set(graph.whistleBP.frequency, l.whistle.freq, 0.8); }
-    set(graph.carveG.gain, l.carve.gain); set(graph.carveLP.frequency, l.carve.cutoff, 0.1);
+    set(graph.carveG.gain, l.carve.gain); set(graph.carveLP.frequency, l.carve.cutoff, 0.1); set(graph.carveHP.frequency, l.carve.from, 0.1);
     set(graph.scrapeG.gain, l.scrape.gain, 0.04); set(graph.scrapeBP.frequency, l.scrape.cutoff, 0.1);
     set(graph.breezeG.gain, l.breeze, 0.5);
     if (l.grit) {

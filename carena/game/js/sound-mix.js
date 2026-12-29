@@ -1,16 +1,17 @@
 // What the ride should sound like this frame: loudness and tone for each sound, from the board's state.
 // Pure JS, no imports: runs in Node tests. sound.js turns these numbers into Web Audio. Resort-agnostic.
 //
-// createSoundMix({ lifts, rng, rush }) -> { update(state, dt, { powder }) -> levels, reset(state) }
+// createSoundMix({ lifts, rng, clear }) -> { update(state, dt, { powder }) -> levels, reset(state) }
 //   state: board.state (speed, velocity, edgeAngle, slip, airborne, pushing, pushes, normal, position, surface)
 //   reset(state): a new ride (state: the board's as it starts, so its pushes so far aren't heard)
 //   lifts: [{ points: [[x, y, z], ...] }] (lifts.json): chairlift creaks near them
 //   powder: softness (conditions.js): 0 = groomed piste, 1 = off-piste snow, up to ~1.8 knee-deep
 //   (state.surface.deep: knee-deep, the edge's hiss becomes a low, muffled whoosh of snow)
+//   clear: soft snow muffles less (CLEAR), for a mountain that is soft snow everywhere
 //   levels: {
 //     wind:   { gain, cutoff }   rushing air, grows with speed (cutoff in Hz); gusts and a drifting tone
 //     whistle: { gain, freq }    a faint whistle round the helmet at the top of a strong gust
-//     carve:  { gain, cutoff }   smooth hiss of a clean edge
+//     carve:  { gain, cutoff, from }  smooth hiss of a clean edge, between `from` and `cutoff` (Hz)
 //     scrape: { gain, cutoff }   grainy scrape of a skid or a brake
 //     grit:   { gain, cutoff, rate }  the base scratching over bare ground (dry grass, earth); rate: how fast
 //                                     the scratch texture plays (scratch.js), faster with speed
@@ -65,10 +66,14 @@ export function distanceToLine(x, z, pts) {
   return best;
 }
 
-// (`rush`) over 75 km/h, for a ride that goes faster than the resorts': from, full: m/s; at full speed so many times as loud, so much brighter (Hz), its gusts so many times as quick
-export const RUSH = { from: 21, full: 35, louder: 5, brighter: 900, quicker: 2.4 };
+// how much soft snow muffles the board, per unit of powder: quieter, darker; from: the hiss's lowest tone (Hz)
+const MUFFLED = { carve: 0.6, scrape: 0.45, quieter: 0.45, from: 1400 };
+// (`clear`) Carena, 1.35 soft all the way down: muffled as above its hiss ended (1,026 Hz) below where it starts (1,400), and next to nothing was
+// heard (your ride on the phone, 2026-12-29). There the snow is what you hear, and the wind stays a whisper however fast you go
+export const CLEAR = { carve: 0.3, scrape: 0.25, quieter: 0.35, from: 800 };
 
-export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = false, rush = false } = {}) {
+export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = false, clear = false } = {}) {
+  const muffle = clear ? CLEAR : MUFFLED;
   const gust = createDrift(rng, ...WIND.gustS), tone = createDrift(rng, ...WIND.toneS), pitch = createDrift(rng, ...WIND.whistleS);
   let wasAir = false, prevV = { x: 0, y: 0, z: 0 }, liftTimer = 0, liftNear = 0;
   let popsPrev = null, loadPrev = 0;
@@ -87,12 +92,11 @@ export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = fals
     // wind: barely there when slow, a full rush at ~80 km/h; brighter as it grows; a little more in the air
     const w = smoothstep(1, 22, v);
     // (your rides: 2/3 off, then 1/3 of that, then half of that with gusts and a drifting tone, then 2/3 of that, then 1/3)
-    const r = rush ? smoothstep(RUSH.from, RUSH.full, v) : 0; // (at full speed half of the first one, 0.157: under the hiss of an edge)
-    const g = gust(dt * (1 + (RUSH.quicker - 1) * r)), tn = tone(dt), ph = pitch(dt);
+    const g = gust(dt), tn = tone(dt), ph = pitch(dt);
     const swell = WIND.gustMin + (WIND.gustMax - WIND.gustMin) * g;
     const wind = {
-      gain: Math.min(1, WIND.level * swell * (0.157 * Math.pow(w, 1.4) + (air ? 0.027 * w : 0)) * (1 + (RUSH.louder - 1) * r)),
-      cutoff: (250 + 2600 * w + RUSH.brighter * r) * (WIND.toneLo + (WIND.toneHi - WIND.toneLo) * tn),
+      gain: Math.min(1, WIND.level * swell * (0.157 * Math.pow(w, 1.4) + (air ? 0.027 * w : 0))),
+      cutoff: (250 + 2600 * w) * (WIND.toneLo + (WIND.toneHi - WIND.toneLo) * tn),
     };
     const whistle = {
       gain: WIND.whistle * wind.gain * smoothstep(0.65, 0.95, g) * smoothstep(0.4, 0.8, w),
@@ -104,15 +108,16 @@ export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = fals
     const bare = air ? 0 : Math.max(sf.ground, sf.rock), snowy = 1 - bare;
     // board on snow: nothing in the air; soft snow muffles (lower and quieter)
     const pw = Math.min(Math.max(powder, 0), 1.4), deep = air ? 0 : (sf.deep || 0);
-    const ground = air ? 0 : snowy, soft = (1 - 0.45 * pw) * (1 - 0.3 * deep);
+    const ground = air ? 0 : snowy, soft = (1 - muffle.quieter * pw) * (1 - 0.3 * deep);
     const edgeTone = 0.25 + 0.75 * smoothstep(5 * DEG, 45 * DEG, edge);
     const carve = {
       gain: ground * (1 - skid) * smoothstep(0.5, 12, v) * (edgeTone + (0.8 - edgeTone) * deep) * 0.55 * soft,
-      cutoff: Math.max(180, (2200 + 3200 * smoothstep(3, 20, v)) * (1 - 0.6 * pw) * (1 - 0.35 * deep)),
+      cutoff: Math.max(180, (2200 + 3200 * smoothstep(3, 20, v)) * (1 - muffle.carve * pw) * (1 - 0.35 * deep)),
+      from: muffle.from,
     };
     const scrape = {
       gain: ground * skid * smoothstep(0.4, 8, v) * 0.6 * soft,
-      cutoff: Math.max(200, (800 + 1600 * smoothstep(2, 12, v)) * (1 - 0.45 * pw) * (1 - 0.3 * deep)),
+      cutoff: Math.max(200, (800 + 1600 * smoothstep(2, 12, v)) * (1 - muffle.scrape * pw) * (1 - 0.3 * deep)),
     };
 
     // landing: how fast the board met the snow, across the surface (a landing along the slope is soft)

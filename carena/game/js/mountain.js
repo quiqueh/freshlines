@@ -11,7 +11,7 @@
 // Debug: ?autopilot rides it by itself, one way after another (?autopilot=ridge|drop|chute: always that one); ` the readout;
 // ?grabs=0 no grabs (Shift in the air); ?nose=0 no turns on the nose or tail (riding: ↑ held, ← or → tapped); ?speed=0 one speed all the way down, as before (board.js GROW_PARAMS, tasks/plan-speed.md);
 // ?fall=0 the snowboarder falls stiff, as before fall-body.js; ?from=<m> starts that far down; ?hour=<h> the sun at another hour; ?weather=sun|overcast|snowing|fog|night (mountain-weather.js; by night no birds or animals); ?view=eyes through the rider's eyes; ?bow=0 through them the snow doesn't open at the board's nose, as before; ?give=0 the camera from before, ?late=0 Freshlines' one;
-// ?animals=0 no birds or animals; ?animals=choughs|vulture|isards|hare|fox|ptarmigan|trencalos that one in every run, several with commas in turn (tasks/plan-animals.md); ?trees=0 no trees; ?plume=0 the small snow cloud from before; ?soft=0 the riders' clothes under cloud as before (cloud-light.js); ?pose=0 the riders move as before (tasks/plan-rider-real.md, plan-skier.md); ?fast=0 Freshlines' speed; ?smear=0 no smear at the edges of the picture; ?rush=0 over 75 km/h it looks and sounds no faster, as before; ?menu=0 no menu, any key and you go; ?powder=0|2.5|5|8 (cm), and the menu's others by their names (mountain-choices.js), for this visit.
+// ?animals=0 no birds or animals; ?animals=choughs|vulture|isards|hare|fox|ptarmigan|trencalos that one in every run, several with commas in turn (tasks/plan-animals.md); ?trees=0 no trees; ?plume=0 the small snow cloud from before; ?soft=0 the riders' clothes under cloud as before (cloud-light.js); ?pose=0 the riders move as before (tasks/plan-rider-real.md, plan-skier.md); ?fast=0 Freshlines' speed; ?smear=0 no smear at the edges of the picture; ?rush=0 over 75 km/h it looks no faster, as before; ?menu=0 no menu, any key and you go; ?powder=0|2.5|5|8 (cm), and the menu's others by their names (mountain-choices.js), for this visit.
 import { FEATURES } from './features.js';
 import './gully-settings.js'; // before the pieces that read the features
 import * as THREE from 'three';
@@ -259,7 +259,7 @@ const wild = ANIMALS === '0' || !course.wildlife ? null : await (async () => {
 })();
 const lap = createLap({ finish: course.finish, route, ground: (x, z) => distanceToEdge(terrain.heightField.near, x, z), aside: 210, behind: 30, fade: FADE_S });
 
-const soundMix = createSoundMix({ lifts: resort.lifts, jumpSound: true, rush: FAST });
+const soundMix = createSoundMix({ lifts: resort.lifts, jumpSound: true, clear: true });
 const sound = createSound();
 const MUTED = 'mountain.muted';
 try { sound.setMuted(localStorage.getItem(MUTED) === '1'); } catch { /* storage blocked */ }
