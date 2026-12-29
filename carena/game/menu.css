@@ -39,12 +39,13 @@
   transition: background-color 0.2s ease;
 }
 #menu .start:hover { background: var(--menu-press); }
-#menu .start:active, #menu .again:active { transform: translateY(1px); }
+#menu .start:active, #menu .again:active, #menu .how:active { transform: translateY(1px); }
 #menu .again { padding: 0.4em 0.1em; font-size: calc(0.72 * var(--menu-word)); line-height: 1; letter-spacing: 0.02em; }
 #menu .again:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
 #menu .again[hidden] { display: none; }
-#menu .keys { margin: clamp(12px, 2.6vh, 24px) 0 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; white-space: pre-wrap; color: var(--ink-soft); }
-@media (pointer: coarse) { #menu .keys { display: none; } }
+/* the moves and tricks: one quiet word, the card is #moves below */
+#menu .how { padding: 0.4em 0.1em; font-size: calc(0.72 * var(--menu-word)); line-height: 1; letter-spacing: 0.02em; color: var(--ink-soft); transition: color 0.2s ease; }
+#menu .how:hover { color: var(--ink); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
 
 /* by night (the page turns the colours round): the logo is a picture, so it is turned here */
 .night #menu { --orange: #f2662a; --menu-rest: 0.66; --menu-press: #ffffff; }
@@ -68,8 +69,7 @@
   #menu .opts button::after { bottom: 0.26em; }
   #menu .acts { position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: 18px; margin: 0; flex-direction: row-reverse; }
   #menu .start { font-size: 30px; }
-  #menu .again { font-size: 22px; color: var(--ink); text-shadow: 0 0 10px rgba(var(--snow-is), 0.95), 0 0 3px rgba(var(--snow-is), 0.9); }
-  #menu .keys { display: none; }
+  #menu .again, #menu .how { font-size: 22px; color: var(--ink); text-shadow: 0 0 10px rgba(var(--snow-is), 0.95), 0 0 3px rgba(var(--snow-is), 0.9); }
 }
 /* upright: the name up in the sky, the rider, the choices below */
 @media (max-aspect-ratio: 1/1) {
@@ -87,3 +87,56 @@
   #menu .opts button::after { bottom: 0.3em; }
 }
 @media (prefers-reduced-motion: reduce) { #menu, #menu * , #menu .opts button::after { transition-duration: 0.01s; } #menu { transform: none; } }
+
+/* the card with the moves (js/moves.js): names in the menu's capitals, what to press beside them */
+#moves {
+  box-sizing: border-box; width: min(860px, 100vw - 32px); max-height: calc(100dvh - 32px); padding: 30px 40px 36px; border: 0; border-radius: 14px; overflow: auto; overscroll-behavior: contain;
+  font-family: "Bebas Neue", "Oswald", "Arial Narrow", sans-serif; font-synthesis: none; color: var(--ink); background: var(--snow); box-shadow: 0 24px 64px rgba(13, 22, 38, 0.32);
+  user-select: none; -webkit-user-select: none; scrollbar-width: thin; scrollbar-color: rgba(var(--ink-is), 0.35) transparent;
+}
+#moves[open] { animation: moves-in 0.35s cubic-bezier(0.16, 1, 0.3, 1); }
+#moves::backdrop { background: rgba(13, 22, 38, 0.34); }
+@keyframes moves-in { from { transform: translateY(14px); opacity: 0.4; } }
+#moves header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 20px; padding-right: 48px; margin-bottom: 22px; }
+#moves h2 { margin: 0; font-size: 42px; font-weight: 400; line-height: 1; letter-spacing: 0.01em; }
+#moves .hint { margin: 0; font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; color: var(--ink-soft); }
+#moves .hint:empty { display: none; }
+#moves .shut { position: absolute; top: 18px; right: 22px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; color: var(--ink); background: none; cursor: pointer; transition: background-color 0.2s ease; -webkit-tap-highlight-color: transparent; }
+#moves .shut:hover { background: rgba(var(--ink-is), 0.1); }
+#moves .shut:focus-visible { outline: 3px solid var(--ink); outline-offset: -2px; }
+#moves .shut svg { width: 18px; height: 18px; }
+#moves .groups { display: grid; grid-template-columns: 1fr 1fr; gap: 26px 48px; }
+#moves h3 { margin: 0 0 8px; font-size: 19px; font-weight: 400; line-height: 1.1; letter-spacing: 0.04em; color: var(--ink-soft); }
+#moves dl { margin: 0; }
+#moves dl div { display: grid; grid-template-columns: 104px 1fr; align-items: center; min-height: 38px; }
+#moves dt { font-size: 25px; line-height: 1; letter-spacing: 0.01em; white-space: nowrap; }
+#moves dd { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; margin: 0; font: 15px/1.2 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; color: var(--ink-soft); }
+#moves kbd { box-sizing: border-box; display: inline-grid; place-items: center; min-width: 30px; height: 28px; padding: 0 9px; border: 1.5px solid rgba(var(--ink-is), 0.42); border-radius: 6px; font: 500 14px/1 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; color: var(--ink); }
+#moves kbd.arrow { padding: 0; }
+#moves kbd svg { width: 16px; height: 16px; }
+#moves.touch kbd { border-radius: 14px; } /* (round, like the buttons and the thumb's ring) */
+/* what works at any moment: one line under the rest */
+#moves:not(.touch) section:last-child { grid-column: 1 / -1; }
+#moves:not(.touch) section:last-child dl { display: flex; flex-wrap: wrap; gap: 0 34px; }
+#moves:not(.touch) section:last-child dl div { display: flex; gap: 10px; }
+@media (max-width: 700px) {
+  #moves { padding: 24px 20px 28px; }
+  #moves h2 { font-size: 34px; }
+  #moves .groups { grid-template-columns: 1fr; gap: 20px; }
+  #moves .shut { top: 12px; right: 10px; }
+}
+/* a phone sideways: all of it at once, without scrolling */
+@media (max-height: 500px) and (min-aspect-ratio: 1/1) {
+  #moves { width: min(860px, 100vw - 24px); max-height: calc(100dvh - 12px); padding: 12px 22px 10px; }
+  #moves header { margin-bottom: 8px; }
+  #moves h2 { font-size: 27px; }
+  #moves .hint { font-size: 13px; }
+  #moves .shut { top: 2px; right: 6px; }
+  #moves .groups { gap: 8px 28px; }
+  #moves h3 { margin-bottom: 1px; font-size: 16px; }
+  #moves dl div { grid-template-columns: 84px 1fr; min-height: 28px; }
+  #moves dt { font-size: 21px; }
+  #moves dd { font-size: 13px; gap: 2px 5px; }
+  #moves kbd { min-width: 26px; height: 23px; padding: 0 7px; font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { #moves[open] { animation: none; } }

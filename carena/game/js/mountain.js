@@ -54,6 +54,8 @@ import { loadAnimals, createHerd } from './wildlife-draw.js';
 import { createHoofSnow } from './hoof-snow.js';
 import { createPace } from './fall-body.js';
 import { createMenu } from './menu.js';
+import { createMoves } from './moves.js';
+import { movesOf } from './mountain-moves.js';
 import { SKIES } from './mountain-weather.js';
 import { createFlakes } from './flakes.js';
 import { createAir } from './snow-air.js';
@@ -298,7 +300,7 @@ const streams = rushing && ((dt) => { if (!sky.flakes) air.update(dt); rushing.u
 // ---------- the menu ----------
 const menu = createMenu({
   title: 'Carena', logo: 'assets/carena.svg', place: resort.manifest.name, flag: { src: `${PACKAGE}flag.svg`, alt: 'Catalan flag' }, choices: CHOICES, chosen,
-  keys: '← → steer   ↓ brake   Space jump   C view   R back to the top   Esc menu   M sound',
+  moves: createMoves(() => movesOf(chosen.ride, TOUCH), TOUCH),
   onPick(id, option) {
     choose(id, option);
     if (id === 'powder') { setPowder(powderOf(chosen)); if (!going) tracks.reset(); }
