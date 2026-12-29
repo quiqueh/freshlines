@@ -51,7 +51,7 @@ export const BEASTS = {
     walk: { beat: 0.92, air: 0.34, order: { hindL: 0, foreL: 0.24, hindR: 0.5, foreR: 0.74 } },
   },
   hare: { // sits folded up; runs in long flat leaps, hind feet far before the fore feet, and turns on the spot
-    unit: 0.42, long: 0.6, sink: 0.03, top: 24, gains: 8.5, starts: [0.09, 0.7, 0.10], turn: [1.05, 16], air: [0.16, 0.24], leap: [0.28, 0.36], leaps: 0.3, sweep: 0.36, gather: 0.08, stands: [0.030, 0.12],
+    unit: 0.42, long: 0.6, sink: 0.03, top: 27.5, gains: 9.5, starts: [0.09, 0.7, 0.10], turn: [1.05, 16], air: [0.16, 0.24], leap: [0.28, 0.36], leaps: 0.3, sweep: 0.36, gather: 0.08, stands: [0.030, 0.12],
     tip: 0.024, nose: [0.302, 0.322], goes: 0.15, lies: [0.668, 0.852], up: 1.25, down: [0.50, 0.45, -0.05], late: [0.030, 0.008], lands: 0.10, leans: [0.85, 0.75], ears: 1.55, rest: 0.75, kick: 0.36, tail: [0.2, 0.2],
     sit: { pitch: [0.22, 0.74], round: [0.95, 0.70], drop: [0.095, 0.060], ahead: 0.10 }, // [nosing, head up]
     pitch: [[0, 0.10], [0.1, 0.22], [PUSH, 0.30], [0.4, 0.08], [LAND, -0.16], [0.7, -0.22], [GATHER, -0.18], [0.9, -0.02]],
@@ -62,7 +62,7 @@ export const BEASTS = {
     walk: { beat: 0.5, air: 0.34, order: { hindL: 0, foreL: 0.24, hindR: 0.5, foreR: 0.74 } },
   },
   fox: { // trots, lopes with one foot after the other, and jumps head first into the snow; its tail follows
-    unit: 0.55, long: 1.1, sink: 0.04, top: 20, gains: 7.5, starts: [0.12, 0.6, 0.12], turn: [0.85, 10], air: [0.12, 0.18], leap: [0.24, 0.32], leaps: 0.15, sweep: 0.44, gather: 0.07, stands: [0.045, 0.13],
+    unit: 0.55, long: 1.1, sink: 0.04, top: 23.5, gains: 8.5, starts: [0.12, 0.6, 0.12], turn: [0.85, 10], air: [0.12, 0.18], leap: [0.24, 0.32], leaps: 0.15, sweep: 0.44, gather: 0.07, stands: [0.045, 0.13],
     tip: 0.028, nose: [0.427, 0.478], goes: 4, lies: [0.671, 0.596], up: 0.98, down: [-0.50, -0.70, -0.45], late: [0.065, 0.045], lands: 0.04, leans: [0.7, 0.6], ears: 0.9, kick: 0.5, tail: [0.42, 0.20], blade: 0.08,
     pitch: [[0, 0.03], [0.1, 0.10], [PUSH, 0.16], [0.4, 0.04], [LAND, -0.09], [0.7, -0.12], [GATHER, -0.09], [0.9, -0.02]],
     round: [[0, 0.66], [0.1, 0.28], [PUSH, -0.16], [0.38, -0.28], [LAND, -0.08], [0.7, 0.16], [GATHER, 0.48], [0.9, 0.70]],

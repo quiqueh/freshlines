@@ -2,7 +2,8 @@
 // track-place.js (pure, tested), this draws it.
 //
 // createTracks({ terrain, look, softAt, few, plume }) ->   (few: a phone: a smaller cloud; plume: powder.js)
-//   { object3d, update(state, dt), reset(), setSkis(on), stats }
+//   { object3d, update(state, dt), ahead(points, near), relight(state), reset(), setSkis(on, ski), stats }   (ski: where this skier's lines begin, if not where they all do)
+//   ahead: dig.js's own
 //   setSkis(true): a carve leaves two thin lines (the strip's shade drawn as a pair), not one board cut
 //
 // Track: one strip along the whole run (ring of MAX_POINTS points, ~0.5 m apart). It is drawn
@@ -219,6 +220,14 @@ export function createTracks({ terrain, look, softAt = null, few = false, plume 
     sp.size[i] = (kind === 'skid' ? 0.25 + 0.25 * r01() : 0.15 + 0.15 * r01()) * (1 + 2.2 * deep);
   }
 
+  // the trench's light: in a ridge's shadow, or on a slope facing away from a low sun, it's darker too
+  function lightTrench(s) {
+    const sd = look?.sunDirection, n = s.normal;
+    const onSnow = sd && n ? (n.x * sd.x + n.y * sd.y + n.z * sd.z) / Math.max(0.1, sd.y) : 1;
+    trench?.setLight(spray2.snowSunVisibility, onSnow);
+  }
+  /** another weather while the ride is held: the cloud in the air and the trench are lit by it at once */
+  function relight(s) { if (spray2) { spray2.relight(s); lightTrench(s); } }
   function update(s, dt) {
     const r = logic.step(s, dt);
     if (r.point) addPoint(r.point);
@@ -226,10 +235,7 @@ export function createTracks({ terrain, look, softAt = null, few = false, plume 
     if (spray2) {
       const sf = s.surface, vh = Math.hypot(s.velocity.x, s.velocity.z);
       spray2.update(s, dt, !s.airborne && vh > 0.3 && !(sf && Math.max(sf.ground, sf.rock) > 0.5));
-      // the trench's light: in a ridge's shadow, or on a slope facing away from a low sun, it's darker too
-      const sd = look?.sunDirection, n = s.normal;
-      const onSnow = sd && n ? (n.x * sd.x + n.y * sd.y + n.z * sd.z) / Math.max(0.1, sd.y) : 1;
-      trench?.setLight(spray2.snowSunVisibility, onSnow);
+      lightTrench(s);
       return;
     }
     owed += (r.spray.carve + r.spray.skid) * dt;
@@ -247,10 +253,10 @@ export function createTracks({ terrain, look, softAt = null, few = false, plume 
     spPos.needsUpdate = true; spLook.needsUpdate = true;
   }
 
-  function setSkis(on) {
-    logic = createTrackLogic({ pisteAt, softAt, skis: on, ski });
+  function setSkis(on, own = ski) {
+    logic = createTrackLogic({ pisteAt, softAt, skis: on, ski: own });
     mat.uniforms.uTwin.value = on ? 1 : 0;
-    dig?.setSkis(on);
+    dig?.setSkis(on, own);
     reset();
   }
 
@@ -263,5 +269,5 @@ export function createTracks({ terrain, look, softAt = null, few = false, plume 
     spray2?.reset();
   }
 
-  return { object3d: group, update, reset, setSkis, stats: () => ({ points: n, active: spray2 ? spray2.stats() : sp.age.filter((a, i) => a <= sp.life[i]).length }) };
+  return { object3d: group, update, ahead: (points, near) => dig?.ahead(points, near), relight, reset, setSkis, stats: () => ({ points: n, active: spray2 ? spray2.stats() : sp.age.filter((a, i) => a <= sp.life[i]).length }) };
 }

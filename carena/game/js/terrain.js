@@ -11,6 +11,7 @@
 // - skirt: a 40 m curtain hanging from the near edge, hiding any sub-pixel T-junction crack.
 import * as THREE from 'three';
 import { computeExposure } from './terrain-exposure.js';
+import { computeWalls } from './terrain-walls.js';
 import { decodeU16, createHeightField } from './heightfield.js';
 import { pieces, fetchBuffer } from './progress.js';
 
@@ -86,7 +87,11 @@ export function createTerrain(resort, look, { under = -Infinity, thin = 0 } = {}
   maskTex.generateMipmaps = true;
   maskTex.needsUpdate = true;
 
-  const pisteTex = new THREE.DataTexture(pisteOffsets(resort.pistes, N, resort.masks), N.width, N.height, THREE.RedFormat, THREE.FloatType);
+  // (with stone and no pistes it tells the walls from the snow instead: the snow has all the 16 textures it may have)
+  const walls = look.stone && resort.pistes.length === 0;
+  const pisteTex = walls
+    ? new THREE.DataTexture(computeWalls(N, (i) => maskData[4 * i + 2] > 127), N.width, N.height, THREE.RedFormat)
+    : new THREE.DataTexture(pisteOffsets(resort.pistes, N, resort.masks), N.width, N.height, THREE.RedFormat, THREE.FloatType);
   pisteTex.magFilter = pisteTex.minFilter = THREE.NearestFilter;
   pisteTex.needsUpdate = true;
 
@@ -105,7 +110,7 @@ export function createTerrain(resort, look, { under = -Infinity, thin = 0 } = {}
   const snowParams = {
     maskTexture: maskTex, pisteTexture: pisteTex,
     nearBounds, nearSize: new THREE.Vector2(N.width, N.height), nearRect, blendWidth: BLEND_WIDTH,
-    wholeMask: !!resort.manifest.masks.whole,
+    wholeMask: !!resort.manifest.masks.whole, walls,
   };
   const material = look.snowMaterial(snowParams);
 

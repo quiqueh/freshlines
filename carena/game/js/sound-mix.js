@@ -1,7 +1,7 @@
 // What the ride should sound like this frame: loudness and tone for each sound, from the board's state.
 // Pure JS, no imports: runs in Node tests. sound.js turns these numbers into Web Audio. Resort-agnostic.
 //
-// createSoundMix({ lifts, rng }) -> { update(state, dt, { powder }) -> levels, reset(state) }
+// createSoundMix({ lifts, rng, rush }) -> { update(state, dt, { powder }) -> levels, reset(state) }
 //   state: board.state (speed, velocity, edgeAngle, slip, airborne, pushing, pushes, normal, position, surface)
 //   reset(state): a new ride (state: the board's as it starts, so its pushes so far aren't heard)
 //   lifts: [{ points: [[x, y, z], ...] }] (lifts.json): chairlift creaks near them
@@ -65,7 +65,10 @@ export function distanceToLine(x, z, pts) {
   return best;
 }
 
-export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = false } = {}) {
+// (`rush`) over 75 km/h, for a ride that goes faster than the resorts': from, full: m/s; at full speed so many times as loud, so much brighter (Hz), its gusts so many times as quick
+export const RUSH = { from: 21, full: 35, louder: 5, brighter: 900, quicker: 2.4 };
+
+export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = false, rush = false } = {}) {
   const gust = createDrift(rng, ...WIND.gustS), tone = createDrift(rng, ...WIND.toneS), pitch = createDrift(rng, ...WIND.whistleS);
   let wasAir = false, prevV = { x: 0, y: 0, z: 0 }, liftTimer = 0, liftNear = 0;
   let popsPrev = null, loadPrev = 0;
@@ -84,11 +87,12 @@ export function createSoundMix({ lifts = [], rng = Math.random, jumpSound = fals
     // wind: barely there when slow, a full rush at ~80 km/h; brighter as it grows; a little more in the air
     const w = smoothstep(1, 22, v);
     // (your rides: 2/3 off, then 1/3 of that, then half of that with gusts and a drifting tone, then 2/3 of that, then 1/3)
-    const g = gust(dt), tn = tone(dt), ph = pitch(dt);
+    const r = rush ? smoothstep(RUSH.from, RUSH.full, v) : 0; // (at full speed half of the first one, 0.157: under the hiss of an edge)
+    const g = gust(dt * (1 + (RUSH.quicker - 1) * r)), tn = tone(dt), ph = pitch(dt);
     const swell = WIND.gustMin + (WIND.gustMax - WIND.gustMin) * g;
     const wind = {
-      gain: Math.min(1, WIND.level * swell * (0.157 * Math.pow(w, 1.4) + (air ? 0.027 * w : 0))),
-      cutoff: (250 + 2600 * w) * (WIND.toneLo + (WIND.toneHi - WIND.toneLo) * tn),
+      gain: Math.min(1, WIND.level * swell * (0.157 * Math.pow(w, 1.4) + (air ? 0.027 * w : 0)) * (1 + (RUSH.louder - 1) * r)),
+      cutoff: (250 + 2600 * w + RUSH.brighter * r) * (WIND.toneLo + (WIND.toneHi - WIND.toneLo) * tn),
     };
     const whistle = {
       gain: WIND.whistle * wind.gain * smoothstep(0.65, 0.95, g) * smoothstep(0.4, 0.8, w),

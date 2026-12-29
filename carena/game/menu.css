@@ -1,11 +1,11 @@
 /* The mountain's menu (js/menu.js): Freshlines' rows of words and its underline, in the capitals of its piste signs, as big as they go.
    It stands on snow light beside the rider, never over them: what you choose shows on the mountain while you choose it. */
 #menu {
-  --menu-word: clamp(26px, 3.1vw, 44px); --menu-side: clamp(24px, 4.6vw, 84px); --orange: #dc4e12; /* (his jacket) */
+  --menu-word: clamp(26px, 3.1vw, 44px); --menu-side: clamp(24px, 4.6vw, 84px); --orange: #dc4e12; /* (his jacket) */ --menu-rest: 0.6; --menu-press: #34465a;
   position: fixed; inset: 0; z-index: 4; box-sizing: border-box; padding: clamp(20px, 5vh, 56px) var(--menu-side);
   display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   font-family: "Bebas Neue", "Oswald", "Arial Narrow", sans-serif; font-synthesis: none; color: var(--ink); user-select: none; -webkit-user-select: none;
-  background: linear-gradient(to right, rgba(236, 241, 246, 0.95), rgba(236, 241, 246, 0.86) 34%, rgba(236, 241, 246, 0) 66%);
+  background: linear-gradient(to right, rgba(var(--haze-is), 0.95), rgba(var(--haze-is), 0.86) 34%, rgba(var(--haze-is), 0) 66%);
   opacity: 0; visibility: hidden; transform: translateX(-28px); pointer-events: none;
   transition: opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1), transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s 0.5s;
 }
@@ -24,7 +24,7 @@
 #menu button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 #menu .opts button {
   position: relative; padding: 0.2em 0 0.24em; font-size: var(--menu-word); line-height: 1; letter-spacing: 0.01em; white-space: nowrap;
-  color: rgba(31, 42, 54, 0.6); transition: color 0.2s ease;
+  color: rgba(var(--ink-is), var(--menu-rest)); transition: color 0.2s ease;
 }
 #menu .opts button::after {
   content: ''; position: absolute; left: 0; right: 0; bottom: 0.12em; height: max(4px, 0.12em); background: var(--orange);
@@ -38,13 +38,25 @@
   padding: 0.36em 1.5em 0.3em; border-radius: 2em; font-size: var(--menu-word); line-height: 1; letter-spacing: 0.02em; color: var(--snow); background: var(--ink);
   transition: background-color 0.2s ease;
 }
-#menu .start:hover { background: #34465a; }
+#menu .start:hover { background: var(--menu-press); }
 #menu .start:active, #menu .again:active { transform: translateY(1px); }
 #menu .again { padding: 0.4em 0.1em; font-size: calc(0.72 * var(--menu-word)); line-height: 1; letter-spacing: 0.02em; }
 #menu .again:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
 #menu .again[hidden] { display: none; }
 #menu .keys { margin: clamp(12px, 2.6vh, 24px) 0 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif; white-space: pre-wrap; color: var(--ink-soft); }
 @media (pointer: coarse) { #menu .keys { display: none; } }
+
+/* by night (the page turns the colours round): the logo is a picture, so it is turned here */
+.night #menu { --orange: #f2662a; --menu-rest: 0.66; --menu-press: #ffffff; }
+.night #menu h1 img { filter: brightness(0) invert(0.94); }
+/* ...and the haze thins out upwards: the name needs none on a night sky, and the moon stands beside it */
+@media (min-aspect-ratio: 1/1) {
+  .night #menu { background: none; }
+  .night #menu::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to right, rgba(var(--haze-is), 0.95), rgba(var(--haze-is), 0.86) 34%, rgba(var(--haze-is), 0) 66%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 10%, #000 34%); mask-image: linear-gradient(to bottom, transparent 10%, #000 34%);
+  }
+}
 
 /* a phone sideways: every row a thumb high, Start under the other thumb */
 @media (max-height: 500px) and (min-aspect-ratio: 1/1) {
@@ -56,15 +68,15 @@
   #menu .opts button::after { bottom: 0.26em; }
   #menu .acts { position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: 18px; margin: 0; flex-direction: row-reverse; }
   #menu .start { font-size: 30px; }
-  #menu .again { font-size: 22px; color: var(--ink); text-shadow: 0 0 10px rgba(238, 242, 246, 0.95), 0 0 3px rgba(238, 242, 246, 0.9); }
+  #menu .again { font-size: 22px; color: var(--ink); text-shadow: 0 0 10px rgba(var(--snow-is), 0.95), 0 0 3px rgba(var(--snow-is), 0.9); }
   #menu .keys { display: none; }
 }
 /* upright: the name up in the sky, the rider, the choices below */
 @media (max-aspect-ratio: 1/1) {
   #menu {
-    --menu-word: clamp(21px, 6.3vw, 40px); --menu-side: clamp(18px, 5vw, 56px); justify-content: flex-end; transform: translateY(28px);
+    --menu-word: clamp(19px, 6.3vw, 40px); --menu-side: clamp(18px, 5vw, 56px); justify-content: flex-end; transform: translateY(28px);
     --logo: min(58vw, 26vh); --logo-top: max(18px, env(safe-area-inset-top));
-    background: linear-gradient(to top, rgba(236, 241, 246, 0.96), rgba(236, 241, 246, 0.88) 46%, rgba(236, 241, 246, 0) 62%), linear-gradient(to bottom, rgba(236, 241, 246, 0.7), rgba(236, 241, 246, 0) 20%);
+    background: linear-gradient(to top, rgba(var(--haze-is), 0.96), rgba(var(--haze-is), 0.88) 46%, rgba(var(--haze-is), 0) 62%), linear-gradient(to bottom, rgba(var(--haze-is), 0.7), rgba(var(--haze-is), 0) 20%);
   }
   #menu h1 { position: absolute; top: var(--logo-top); }
   #menu h1 img { width: var(--logo); }

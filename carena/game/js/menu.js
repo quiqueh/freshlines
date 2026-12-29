@@ -1,10 +1,11 @@
 // The menu: Freshlines' rows of words, the chosen one underlined, but big and bold, beside the rider instead of over them. Styles: menu.css.
 //
-// createMenu({ title, logo, place, flag, choices, chosen, keys, onPick, onStart, onAgain }) -> { open(paused), close(), key(event), move(dx, dy), press(), isOpen }
+// createMenu({ title, logo, place, flag, choices, chosen, keys, onPick, onStart, onAgain }) -> { open(paused), says(word), set(choice id, option id), close(), key(event), move(dx, dy), press(), isOpen }
 //   title    the game's name, drawn as the picture logo (its address); place: the mountain's, under it, with flag { src, alt } beside it
 //   choices  mountain-choices.js CHOICES;  chosen { [choice id]: option id }
 //   onPick(choice id, option id): at once, the picture behind changes while you choose
 //   onStart: Start, or Resume with the ride held (open(true)); onAgain: Start again, only then
+//   says('Start' | 'Resume' | 'Loading'): the big button's word (Start again beside Resume only); set: a row put right without onPick
 //   key(event): true if it was the menu's. move, press: the same for a gamepad
 const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 
@@ -41,6 +42,7 @@ export function createMenu({ title, logo, place, flag, choices, chosen, keys = '
     onPick(c.id, id);
   }
   mark();
+  function says(word) { start.textContent = word; again.hidden = word !== 'Resume'; start.setAttribute('aria-busy', String(word === 'Loading')); }
 
   // where the keyboard or the gamepad is: a row, or below them the buttons; -1 before either was used
   let at = -1, isOpen = false;
@@ -59,7 +61,8 @@ export function createMenu({ title, logo, place, flag, choices, chosen, keys = '
   const press = () => (document.activeElement === again ? onAgain : onStart)();
 
   return {
-    move, press,
+    move, press, says,
+    set(id, option) { picked[id] = option; mark(); },
     key(e) {
       const go = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
       if (go) { move(...go); return true; }
@@ -71,8 +74,7 @@ export function createMenu({ title, logo, place, flag, choices, chosen, keys = '
     },
     open(paused = false) {
       isOpen = true; at = -1;
-      start.textContent = paused ? 'Resume' : 'Start';
-      again.hidden = !paused;
+      says(paused ? 'Resume' : 'Start');
       el.inert = false;
       el.classList.add('on');
     },

@@ -183,7 +183,7 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 // =====================================================================================
 
-export function createLook({ renderer, scene, resort, date, shadowMapSize, nearShadow = true, relief = true, haze = false, granite = false, lake = null } = {}) {
+export function createLook({ renderer, scene, resort, date, shadowMapSize, nearShadow = true, relief = true, haze = false, granite = false, stone = null, lake = null } = {}) {
   const manifest = resort?.manifest ?? resort;
   const { lat, lon } = manifest.origin;
   const tz = manifest.timezone || 'UTC';
@@ -223,6 +223,8 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     uAtmosR: { value: A.atmosR },
     uCloud: { value: 0 },
     uHighCloud: { value: 0 },
+    uMoon: { value: new THREE.Vector4(0, 1, 0, 0) }, uMoonFace: { value: new THREE.Vector3() }, uStars: { value: 0 }, // (a night: setWeather moon)
+    uDeck: { value: 0 },
     uOvercastZ: { value: new THREE.Vector3() },
   };
   const sky = makeSky(skyUniforms, 1, 2000);
@@ -329,13 +331,16 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     uTreeRect: { value: new THREE.Vector4(0, 0, 0, 0) },
     uTreePaint: { value: new THREE.Vector2(2000, 4000) },
   };
+  if (granite && stone) Object.assign(terrainUniforms, { // crags.js loadStone
+    tStone: { value: stone.colour }, tStoneRelief: { value: stone.relief }, uStone: { value: new THREE.Vector3(stone.size, stone.deep, stone.wall) },
+  });
   if (lake) { // { x, z, turn, long, half } as lake.js
     const a = lake.turn * Math.PI / 180;
     terrainUniforms.uLake = { value: new THREE.Vector4(lake.x, lake.z, Math.sin(a), -Math.cos(a)) };
     terrainUniforms.uLakeSize = { value: new THREE.Vector2(lake.long, lake.half) };
   }
   const snowRelief = relief ? createSnowRelief(renderer, { size: shadowMapSize && shadowMapSize < 4096 ? 512 : 1024 }) : null; // (phones: smaller)
-  if (snowRelief) Object.assign(terrainUniforms, snowRelief.uniforms, { uSnowTone: { value: LOOK.relief.tone }, uSnowBite: { value: LOOK.relief.bite }, uSnowWarm: { value: new THREE.Vector3(...LOOK.relief.warm) }, uSnowCool: { value: new THREE.Vector3(...LOOK.relief.cool) }, uSnowBounce: { value: new THREE.Vector3() } });
+  if (snowRelief) Object.assign(terrainUniforms, snowRelief.uniforms, { uSnowTone: { value: LOOK.relief.tone }, uSnowBite: { value: LOOK.relief.bite }, uSnowWarm: { value: new THREE.Vector3(...LOOK.relief.warm) }, uSnowCool: { value: new THREE.Vector3(...LOOK.relief.cool) }, uSnowBounce: { value: new THREE.Vector3() }, uSoftSun: { value: 0 } });
 
   // White balance: a 45° sun at the resort is neutral; low sun turns warm, shade stays blue.
   const T45 = transmittanceJS(LOOK.envAltitude, sunDirFromAngles(45, 180));
@@ -343,7 +348,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
   const sunTOA = wb.map((w) => w * LOOK.sunE);
 
   const state = {
-    weather: { cloud: 0, haze: 1, fog: 0, layer: null },
+    weather: { cloud: 0, haze: 1, fog: 0, layer: null, exposure: 1 },
     date: null, elevation: 0, azimuth: 0, skyE: [0, 0, 0], sunE: 0,
     terrain: null, shadowRTs: null,
   };
@@ -355,20 +360,30 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
 
   function setDate(d) {
     state.date = d;
-    const sp = solarPosition(d, lat, lon);
+    const moon = state.weather.moon; // by night all of this is the moon's: the sun's place, its light and the sky it makes
+    const sp = moon ? { elevation: moon.up, azimuth: moon.from } : solarPosition(d, lat, lon);
+    const TOA = moon ? sunTOA.map((e, i) => e * moon.light[i]) : sunTOA, skyTOA = moon ? TOA.map((e, i) => e * moon.sky[i]) : TOA;
+    state.skyTOA = skyTOA;
+    renderer.toneMappingExposure = (relief ? LOOK.relief.exposure : LOOK.exposure) * (moon?.exposure ?? state.weather.exposure);
     state.elevation = sp.elevation;
     state.azimuth = sp.azimuth;
     const v = sunDirFromAngles(sp.elevation, sp.azimuth);
     sunDirection.set(v.x, v.y, v.z);
     skyUniforms.uSunDir.value.copy(sunDirection);
     snowRelief?.setSun(sunDirection);
-    skyUniforms.uSunE.value.set(...sunTOA);
+    skyUniforms.uSunE.value.set(...skyTOA);
+    if (moon) {
+      const at = sunDirFromAngles(moon.seen, moon.from);
+      skyUniforms.uMoon.value.set(at.x, at.y, at.z, moon.size * Math.PI / 180);
+      skyUniforms.uMoonFace.value.set(...moon.face).divideScalar(moon.exposure);
+    } else skyUniforms.uMoon.value.w = 0;
+    skyUniforms.uStars.value = moon ? moon.stars / moon.exposure : 0;
 
     // sunlight at the resort = TOA sun × transmittance of this model
     const T = transmittanceJS(LOOK.envAltitude, sunDirection);
     const horizonFade = THREE.MathUtils.smoothstep(sp.elevation, -0.8, 1.5);
     const gold = state.weather.mist?.gold; // (a sun as warm as a lower one's)
-    const sunRGB = T.map((t, i) => t * sunTOA[i] * horizonFade * (gold ? gold[i] : 1));
+    const sunRGB = T.map((t, i) => t * TOA[i] * horizonFade * (gold ? gold[i] : 1));
     const m = Math.max(...sunRGB, 1e-6);
     // cloud cover: the deck takes the direct sun (and its shadows) away, and becomes the sky
     const cloud = state.weather.cloud, clear = (1 - cloud) * (1 - cloud);
@@ -386,7 +401,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     const E1 = skyIrradianceJS(LOOK.envAltitude, sunDirection, 0, null); // single scattering, unit sun
     const ambient = E1.map((e) => e / Math.PI);
     skyUniforms.uSkyAmbient.value.set(...ambient);
-    const Eclear = skyIrradianceJS(LOOK.envAltitude, sunDirection, LOOK.multiScatter, ambient).map((e, i) => e * sunTOA[i]);
+    const Eclear = skyIrradianceJS(LOOK.envAltitude, sunDirection, LOOK.multiScatter, ambient).map((e, i) => e * skyTOA[i] * (moon?.shade[i] ?? 1));
     const sinE = Math.max(0, sunDirection.y);
     // the deck (sky.glsl.js overcastSky): horizontal irradiance 2 pi Lz (1/2 + a/3) / (1 + a), a share of
     // the clear day's light
@@ -400,7 +415,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     const W = state.weather, M = W.mist; // mist: one with its own colours (the gully), see setWeather
     const mie = LOOK.mieBeta * W.haze * (haze ? 1 + (LOOK.finish.haze - 1) * clear : 1);
     atmosphereUniforms.uMieBeta.value = mie;
-    if (haze) fogUniforms.uSunHaze.value.set(...state.sunRGB.map((c, i) => c * LOOK.finish.sunInHaze[i]), mie * LOOK.mieH * Math.exp(-(LOOK.envAltitude - LOOK.mieH0) / LOOK.mieH));
+    if (haze) fogUniforms.uSunHaze.value.set(...state.sunRGB.map((c, i) => c * (moon?.haze ?? LOOK.finish.sunInHaze)[i]), mie * LOOK.mieH * Math.exp(-(LOOK.envAltitude - LOOK.mieH0) / LOOK.mieH));
 
     // weather fog: falling snow takes the overcast horizon's light; the low cloud goes from that (its
     // base) to a sunlit top
@@ -414,8 +429,10 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     if (M) state.skyE = ocHorizon.map((l, i) => Math.PI * (l * M.shade[i] + 1.333 * M.shadeSun * fogUniforms.uFogSun.value.getComponent(i))); // (the glow's mean, all round)
     if (W.layer) fogUniforms.uCloudLayer.value.set(W.layer.base, W.layer.top, W.layer.fringe, W.layer.density);
     else fogUniforms.uCloudLayer.value.set(0, 0, 0, 0);
-    fogUniforms.uCloudTopLight.value.set(...sunRGB.map((c, i) => 0.85 * (c * sinE + Eclear[i]) / Math.PI));
+    // (under a deck of cloud it is as grey as the rest)
+    fogUniforms.uCloudTopLight.value.set(...sunRGB.map((c, i) => 0.85 * (c * clear * sinE + (Eclear[i] * (1 - cloud) + ocE * Lz[i] * cloud) / (moon?.shade[i] ?? 1)) / Math.PI * (moon?.mist[i] ?? 1)));
     fogUniforms.uCloudBaseLight.value.set(...ocHorizon.map((l) => l * 0.9));
+    if (M) for (const u of [fogUniforms.uCloudTopLight, fogUniforms.uCloudBaseLight]) u.value.copy(fogUniforms.uFogLight.value); // (the mist below you and the mist round you are the same mist)
 
     // environment light + horizon colour (aerial perspective) for the sky we're under; with a low cloud
     // a second, overcast set for below it (update() swaps them as the camera crosses the cloud's top)
@@ -423,7 +440,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     for (let i = 0; i < HORIZON_N; i++) {
       const a = ((i + 0.5) / HORIZON_N - 0.5) * 2 * Math.PI; // atan(z, x)
       const L = skyRadianceJS(LOOK.envAltitude, { x: Math.cos(a), y: 0.035, z: Math.sin(a) }, sunDirection, LOOK.multiScatter, ambient);
-      for (let k = 0; k < 3; k++) clearHorizon[i * 3 + k] = L[k] * sunTOA[k];
+      for (let k = 0; k < 3; k++) clearHorizon[i * 3 + k] = L[k] * skyTOA[k];
     }
     const g = LOOK.groundAlbedo / Math.PI;
     const envFor = (c) => {
@@ -441,7 +458,9 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
         for (let k = 0; k < 3; k++) horizon[i * 4 + k] = clearHorizon[i * 3 + k] * (1 - c) + ocHorizon[k] * c;
         horizon[i * 4 + 3] = 1;
       }
+      if (moon) skyUniforms.uSunE.value.set(...skyTOA.map((e, i) => e * moon.shade[i])); // (more of the sky in the shade than you see)
       const rt = pmrem.fromScene(envScene, 0, 0.1, 100);
+      skyUniforms.uSunE.value.set(...skyTOA);
       fogUniforms.uFogLight.value.copy(mistLight); fogUniforms.uFogSun.value.copy(mistSun);
       return { rt, horizon };
     };
@@ -571,7 +590,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
 
   /**
    * Terrain material. params: { maskTexture, pisteTexture, nearBounds: Vector4(xmin,zmin,xmax,zmax),
-   * nearSize: Vector2, nearRect: Vector4, blendWidth }
+   * nearSize: Vector2, nearRect: Vector4, blendWidth, walls (pisteTexture tells the walls instead) }
    * also (dig.js): the same snow on something else's shape: { key, define, uniforms, vertex(shader text), fragment (GLSL) }
    */
   function snowMaterial(params, also = null) {
@@ -589,13 +608,13 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
       Object.assign(shader.uniforms, own, terrainUniforms, also?.uniforms);
       if (also) shader.vertexShader = also.vertex(shader.vertexShader);
       // snow pars first, so patchCommon's noise lands above them (they use it)
-      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + (snowRelief ? '#define SNOW_RELIEF\n' : '') + (also ? `#define ${also.define}\n` : '') + (granite ? '#define ROCK_GRANITE\n' : '') + (lake ? '#define SNOW_LAKE\n' : '') + snowParsGLSL);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + (snowRelief ? '#define SNOW_RELIEF\n' : '') + (also ? `#define ${also.define}\n` : '') + (granite ? '#define ROCK_GRANITE\n' : '') + (granite && stone ? '#define ROCK_STONE\n' : '') + (params.walls ? '#define ROCK_WALLS\n' : '') + (lake ? '#define SNOW_LAKE\n' : '') + snowParsGLSL);
       patchCommon(shader, true);
       let f = shader.fragmentShader;
       f = f.replace('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + snowLightingGLSL + (also ? also.fragment : ''));
       f = f.replace('#include <normal_fragment_maps>', snowSurfaceGLSL);
       f = f.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= gSpecScale;\nmaterial.specularF90 *= gSpecScale;');
-      if (snowRelief) f = f.replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * uSnowBounce * gSnow;\nreflectedLight.indirectDiffuse *= mix( vec3( 1.0 ), vec3( 0.30, 0.42, 0.62 ), gHollow ) * clamp( 1.0 + 2.6 * gForm, 0.55, 1.6 );\nreflectedLight.indirectSpecular *= 1.0 - gHollow;');
+      if (snowRelief) f = f.replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * uSnowBounce * gSnow;\nreflectedLight.indirectDiffuse *= mix( vec3( 1.0 ), vec3( 0.30, 0.42, 0.62 ), gHollow ) * clamp( 1.0 + 2.6 * gForm, 0.55, 1.6 ) * clamp( 1.0 + uSoftSun * gSide, 0.45, 1.75 );\nreflectedLight.indirectSpecular *= 1.0 - gHollow;');
       f = f.replace('#include <opaque_fragment>', 'if ( uDebugView > 0.5 ) outgoingLight = gDebug;\n#include <opaque_fragment>');
       const SHADOW_LINE = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
       if (!f.includes(SHADOW_LINE)) throw new Error('look.js: three lights_fragment_begin changed; update SHADOW_LINE');
@@ -603,7 +622,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
         'directLight.color *= snowCombineShadow( ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0 );'));
       shader.fragmentShader = f;
     };
-    mat.customProgramCacheKey = () => 'baqueira-snow-v1' + (snowRelief ? '-relief' : '') + (also ? '|' + also.key : '') + (granite ? '|granite' : '') + (lake ? '|lake' : '');
+    mat.customProgramCacheKey = () => 'baqueira-snow-v1' + (snowRelief ? '-relief' : '') + (also ? '|' + also.key : '') + (granite ? '|granite' : '') + (granite && stone ? '|stone' : '') + (params.walls ? '|walls' : '') + (lake ? '|lake' : '');
     return mat;
   }
 
@@ -620,7 +639,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
   function skyAt(dir) {
     const amb = skyUniforms.uSkyAmbient.value, c = state.weather.cloud, Lz = state.overcastZ;
     return skyRadianceJS(LOOK.envAltitude, dir, sunDirection, LOOK.multiScatter, [amb.x, amb.y, amb.z])
-      .map((v, i) => v * sunTOA[i] * (1 - c) + Lz[i] * (1 + OVERCAST_A * Math.max(0, dir.y)) / (1 + OVERCAST_A) * c);
+      .map((v, i) => v * state.skyTOA[i] * (1 - c) + Lz[i] * (1 + OVERCAST_A * Math.max(0, dir.y)) / (1 + OVERCAST_A) * c);
   }
   /** Run fn with no weather fog (falling snow, low cloud): the piste map shows the mountain. */
   function clearAir(fn) {
@@ -632,23 +651,29 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
    *  { light: its colour (times the overcast horizon's), sun: how much it glows towards the sun, thin: what shows through it however far,
    *    shade: the light in the shade (times the same), shadeSun: x stronger from the sun's side, ground: the snow's light from below,
    *  streaks: thin high clouds in a clear sky, 0..1; shade: how dark their shade lies on the mountain, 0..1, in patches that drift.
-   *    shadows: how dark the trees' shadows lie (the mountain's own shade isn't touched); gold: the sun's own colour, times this; warm, cool: LOOK.relief's }. Rebuilds the light for the current hour. */
+   *    shadows: how dark the trees' shadows lie (the mountain's own shade isn't touched); gold: the sun's own colour, times this; warm, cool: LOOK.relief's };
+   *  under cloud: deck: 0..1, how much of its shape the cloud shows; side: how much more light comes from the hidden sun's side, so the ground can be read;
+   *  exposure: how bright the whole picture is, times this;
+   *  moon: null, or a night under a full moon (night.js says what's in it). Rebuilds the light for the current hour. */
   function setWeather(w) {
-    state.weather = { cloud: w.cloud ?? 0, haze: w.haze ?? 1, fog: w.fog ?? 0, layer: w.layer ?? null, mist: w.mist ?? null };
+    state.weather = { cloud: w.cloud ?? 0, haze: w.haze ?? 1, fog: w.fog ?? 0, layer: w.layer ?? null, mist: w.mist ?? null, moon: w.moon ?? null, exposure: w.exposure ?? 1 };
     skyUniforms.uHighCloud.value = w.streaks ?? 0;
+    skyUniforms.uDeck.value = w.deck ?? 0;
+    if (snowRelief) terrainUniforms.uSoftSun.value = w.side ?? 0;
     atmosphereUniforms.uCloudShade.value.x = w.shade ?? 0;
     atmosphereUniforms.uSeaOfMist.value = w.layer?.sea ? 1 : 0;
     if (state.date) setDate(state.date);
   }
   function info() {
+    const moon = state.weather.moon, loose = (c) => (moon ? c.map((v, i) => v * moon.loose[i]) : c); // (the snow that flies, as blue as the snow that lies)
     const away = { x: -sunDirection.x, y: 0.02, z: -sunDirection.z };
     return {
       skyHorizonAway: skyAt(away), skyZenith: skyAt({ x: 0, y: 1, z: 0 }),
       snowSunlitFlat: lum(state.sunRGB) * Math.max(0, sunDirection.y) * 0.86 / Math.PI,
       elevation: state.elevation, azimuth: state.azimuth,
-      sunIntensity: state.sunE, skyIrradiance: state.skyE,
+      sunIntensity: state.sunE, skyIrradiance: loose(state.skyE),
       sunToSky: (lum(state.sunRGB) * Math.max(0, sunDirection.y)) / Math.max(1e-6, lum(state.skyE)),
-      sunRGB: state.sunRGB,
+      sunRGB: loose(state.sunRGB),
     };
   }
 
@@ -663,6 +688,7 @@ export function createLook({ renderer, scene, resort, date, shadowMapSize, nearS
     get sunShare() { return state.weather.layer && state.envSide ? 0 : 1 - state.weather.cloud; },
     /** for other things made of snow, to match the terrain's (null without the relief): uniforms and GLSL snowSun(facing). */
     snowLike: snowRelief ? { glsl: snowSunGLSL, uniforms: Object.fromEntries(['uSnowTone', 'uSnowBite', 'uSnowWarm', 'uSnowCool'].map((k) => [k, terrainUniforms[k]])) } : null,
+    stone: !!(granite && stone), // its rocks are a picture of stone (terrain.js: then the walls are told from the snow)
     floatLinear: renderer.extensions.has('OES_texture_float_linear'),
     get date() { return state.date; },
     get sunElevation() { return state.elevation; },

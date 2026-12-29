@@ -1,5 +1,5 @@
 // How the board presses into the snow, from moment to moment: where the cut runs, how wide and deep it is, which wall
-// is steep, how much snow is pushed up on either side. Pure JS (imports only skier-pose.js, also pure): runs in Node
+// is steep, how much snow is pushed up on either side. Pure JS (imports only skier-pose.js and nose-turn.js, also pure): runs in Node
 // tests. Resort-agnostic. dig.js draws it.
 //
 // createDigLogic({ softAt, skis, ski, spacing }) -> { step(state) -> { down, start, keep, head, nose }, reset() }
@@ -24,6 +24,7 @@
 //     reach         m: beyond this, to either side, the snow is untouched
 //   }
 import { skiOnSnow } from './skier-pose.js';
+import { touching } from './nose-turn.js';
 
 const DEG = Math.PI / 180;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -31,21 +32,22 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const BOARD = { length: 1.56, half: 0.13 }, SKIS = { length: 1.72, half: 0.19 };
 const EASE = 0.35; // m of travel over which the shape follows the board (an edge change is not a step)
+export const AHEAD = 8; // (points at the most between the board's middle and where the cut ends: dig.js `ahead`)
 export const LIP_REACH = 2.6, RAGGED = 1.25; // the lips end this many lip widths out; the walls wander out this much
 
 // A ski's trace shows once its trailing end has passed: the tail, or the tip riding backwards; sideways, the whole ski at once.
 // Whatever is cut stays where it is in the snow until the skis have slid off it: out of a stop, or when he starts to slide back.
-// Knee-deep the skis run under the snow: there the trench is open all round them.
-// createTrail({ tail, tip }) -> { at(state, dir, skid) -> { x, z, moved, held, deep }, reset() }
-//   dir: { x, z } of travel; skid 0..1. x, z: from the boots to where it begins; moved: m since the last time, in the snow;
+// Knee-deep, or in loose powder, the skis run under the snow: there the trench is open all round them.
+// createTrail({ tail, tip }) -> { at(state, dir, skid, loose) -> { x, z, moved, held, deep }, reset() }
+//   dir: { x, z } of travel; skid 0..1; loose 0..1: down in powder. x, z: from the boots to where it begins; moved: m since the last time, in the snow;
 //   held: he slides back over his own cut, nothing new yet (then a new line begins, at the other end of the skis);
 //   deep 0..1: how far it is a trench
 export function createTrail({ tail, tip }) {
   let was = null, end = 0, old = null, way = null; // end: m along the skis from the boots, + towards the tips; way: the travel as it was cut
   return {
-    at(s, dir, skid) {
+    at(s, dir, skid, loose = 0) {
       const p = s.position, hx = Math.sin(s.heading || 0), hz = -Math.cos(s.heading || 0), on = hx * dir.x + hz * dir.z, cross = hz * dir.x - hx * dir.z;
-      const deep = smoothstep(0.1, 0.5, s.surface?.deep || 0), room = Math.abs(on) * (1 - deep);
+      const deep = Math.max(loose, smoothstep(0.1, 0.5, s.surface?.deep || 0)), room = Math.abs(on) * (1 - deep);
       end = clamp(was ? end - (p.x - was.x) * hx - (p.z - was.z) * hz : on >= 0 ? -tail : tip, -tail * room, tip * room);
       was = { x: p.x, z: p.z };
       const held = !!way && way.x * dir.x + way.z * dir.z < 0 && Math.abs(end - (on >= 0 ? -tail : tip) * room) > 0.01;
@@ -108,24 +110,26 @@ export function createDigLogic({ softAt = () => 0, skis = false, ski = null, spa
     if (vh > 0.5) dir = { x: v.x / vh, z: v.z / vh }; else dir ??= { x: nx, z: nz };
     const sx = -dir.z, sz = dir.x, rx = Math.cos(s.heading || 0), rz = Math.sin(s.heading || 0);
     const want = shapeOf(s, softAt(p.x, p.z), Math.sign(rx * sx + rz * sz) || 1);
-    const t = trail?.at(s, dir, want.skid);
+    const loose = powder ? Math.min(1, powder(p.x, p.z) / 0.02) : 0, t = trail?.at(s, dir, want.skid, loose);
     if (t?.held && now) { // the cut stays as it is, with the point at its end kept
       const first = !held; held = true; was = { x: p.x, z: p.z };
       return { ...now, start: null, keep: first ? now.head : null };
     }
     if (held) { reset(); return { down: false, start: null, keep: null, head: null, nose: null, ended: true }; }
+    const press = touching(s, skis); if (press) { want.half += (Math.max(want.half, press.half) - want.half) * press.on; if (skis) { want.apart *= 1 - press.on * press.round; want.depth *= 1 + 0.5 * press.on; } } // (on its nose or tail: dug there, not under his feet; across his way both tips go through the one cut)
     const k = shape && was ? 1 - Math.exp(-(t ? t.moved : Math.hypot(p.x - was.x, p.z - was.z)) / EASE) : 1;
     if (!shape) shape = want; else for (const n of Object.keys(want)) shape[n] = lerp(shape[n], want[n], k);
     was = { x: p.x, z: p.z };
-    const { off, skid, ...cut } = shape;
-    const head = withReach({ x: p.x + rx * off + (t?.x ?? 0), z: p.z + rz * off + (t?.z ?? 0), sx, sz, ...cut });
+    const { off, skid, ...cut } = shape, own = 1 - (press?.on ?? 0); // (own: how much of it is still where the tails leave it)
+    const head = withReach({ x: p.x + rx * off + (t?.x ?? 0) * own + (press?.x ?? 0), z: p.z + rz * off + (t?.z ?? 0) * own + (press?.z ?? 0), sx, sz, ...cut });
     // how far the board reaches ahead of its middle along the travel
     const slip = Math.min(s.slip || 0, 90 * DEG); let ahead = 0.42 * GEAR.length * Math.cos(slip) + GEAR.half * Math.sin(slip);
     if (t) ahead = lerp(0.2, ahead, t.deep); // (under the tails)
+    if (press) ahead = lerp(ahead, press.ahead, press.on);
     const nose = atNoDepth({ ...head, x: head.x + dir.x * ahead, z: head.z + dir.z * ahead });
     const at = t ? head : p; let start = null, keep = null;
     if (!last) {
-      const back = (m) => ({ ...head, x: head.x - dir.x * m, z: head.z - dir.z * m }), under = !t && powder && powder(p.x, p.z) > 0;
+      const back = (m) => ({ ...head, x: head.x - dir.x * m, z: head.z - dir.z * m }), under = loose > 0;
       // (in loose snow it is open from the tail on, or standing still, and just landed, the snow would lie over the tail)
       start = atNoDepth(back(under ? ahead + 0.55 : ahead)); if (under) keep = back(ahead + 0.2);
       last = { x: at.x, z: at.z };

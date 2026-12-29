@@ -37,6 +37,7 @@ export const HAND = {
                                 // air: m further behind in the air, airIn: s until it is; land: m/s it runs up, for each m/s you come down with, past: m further than its place after the hardest landings;
                                 // least: m, never nearer; half: m to each side of the picture's middle that must fit in it (slim: in a narrow
                                 // window, where that would make you small): so it stays further off there }
+  rush: null,                   // RUSH: over `fast` it goes on, for who rides faster than that
   room: 0,                      // m: no snow nearer than this on any side (a wall, a ledge), and it rises in time for what's coming; 0: only `floor` under it
 };
 // The same friend, a little slower to follow (?late=0 for the one above): the turn is seen from the side before it comes round behind you,
@@ -47,6 +48,10 @@ export const LATE = { ...HAND, back: 3.6, backFast: 3.3, swing: 1.7, swingMax: 1
 // drop away below in a fall), runs up close when a turn or a landing slows you, and is left behind when you shoot off or fly.
 export const LIVE = { ...LATE, back: 3.3, backFast: 3.1, clear: 1.15, climb: 2.2, follow: 2.4, landed: 0.35,
   stretch: { near: 1.4, far: 2, at: 5, f: 0.6, air: 1.4, airIn: 0.9, land: 0.6, past: 1.1, least: 2.3, half: 2, slim: 1.3 } };
+
+// Faster than `fast` is complete at (Carena's growing speed, board.js GROW_PARAMS; tasks/plan-speed.md): the view goes on widening and the camera comes in as it does,
+// so you stay as big as you were while the mountain rushes past. from, full: m/s (76 and 126 km/h)
+export const RUSH = { from: 21, full: 35, fov: 79, back: 2.55, up: 1.45 };
 
 const G = 9.81;
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -108,10 +113,12 @@ export function createChaseHand({ heightAt, calm = false, params = {} }) {
     return y;
   }
 
+  const rushing = (v) => (P.rush && !calm ? smooth(P.rush.from, P.rush.full, v) : 0);
+
   // one step of h seconds, the rider at (x, y, z) going (vx, vy, vz)
   function step(s, h, x, y, z, vx, vy, vz) {
     m.time += h;
-    const speed = Math.hypot(vx, vy, vz), k = smooth(P.slow, P.fast, speed), moving = calm ? 0 : 1;
+    const speed = Math.hypot(vx, vy, vz), k = smooth(P.slow, P.fast, speed), moving = calm ? 0 : 1, r = rushing(speed);
     const down = !!s.fallen, onSnow = !s.airborne && !down;
 
     m.yawV += (clamp(wrap(wayOf(s, vx, vz) - m.yaw) * P.swing, -P.swingMax, P.swingMax) - m.yawV) * ease(12, h);
@@ -150,7 +157,7 @@ export function createChaseHand({ heightAt, calm = false, params = {} }) {
     m.over += (1.45 * ((s.normal.x * up + Math.cos(s.heading) * out) * Math.cos(m.yaw) + (s.normal.z * up + Math.sin(s.heading) * out) * Math.sin(m.yaw)) - m.over) * ease(P.stretch ? 7 : FIT.over, h);
     if (P.stretch) m.tips += (0.2 + HALF_LENGTH * Math.abs(Math.sin(s.heading - m.yaw)) - m.tips) * ease(8, h); // (how far the nose and the tail stand out to the sides)
     m.lean += (moving * (onSnow ? clamp(along * (s.edgeAngle || 0) * P.lean, -P.leanMax, P.leanMax) * smooth(2, 8, vh) : 0) - m.lean) * ease(3, h);
-    m.fov += (mix(P.fov, P.fovFast, moving * k) - m.fov) * ease(1.5, h);
+    m.fov += (mix(P.fov, P.fovFast, moving * k) + r * ((P.rush?.fov ?? 0) - P.fovFast) - m.fov) * ease(1.5, h);
 
     // knocks from the snow, every few metres, each its own strength; soft snow takes most of them
     if (moving && onSnow) {
@@ -170,9 +177,9 @@ export function createChaseHand({ heightAt, calm = false, params = {} }) {
     swing('tip', 0, 1.6, 0.4, h);
 
     // where it stands
-    m.back += (mix(P.back, P.backFast, moving * k) - m.back) * ease(2, h);
+    m.back += (mix(P.back, P.backFast, moving * k) + r * ((P.rush?.back ?? 0) - P.backFast) - m.back) * ease(2, h);
     const dist = distOf(), cx = x - Math.sin(m.yaw) * dist, cz = z + Math.cos(m.yaw) * dist;
-    let want = Math.max(mix(P.up, P.upFast, moving * k), heightAt(cx, cz) - m.y + P.clear);
+    let want = Math.max(mix(P.up, P.upFast, moving * k) + r * ((P.rush?.up ?? 0) - P.upFast), heightAt(cx, cz) - m.y + P.clear);
     const px = cx + Math.cos(m.yaw) * m.side, pz = cz + Math.sin(m.yaw) * m.side; // (where it really is: off to the side)
     if (P.room) for (const t of [0, 0.12, 0.24, 0.36]) want = Math.max(want, roomAt(px + vx * t, pz + vz * t) - (m.y + m.vy * t) + 0.25);
     m.rise += (want - m.rise) * ease(P.room ? (want > m.rise ? 9 : 3) : 5, h);
@@ -199,8 +206,8 @@ export function createChaseHand({ heightAt, calm = false, params = {} }) {
     if (snap || !m.ready || jumped) {
       reset();
       Object.assign(m, { ready: true, yaw: wayOf(s, v.x, v.z), y: p.y, vy: v.y, speed: Math.hypot(v.x, v.y, v.z), falls: s.falls || 0, air: !!s.airborne });
-      const k = calm ? 0 : smooth(P.slow, P.fast, m.speed);
-      m.fov = mix(P.fov, P.fovFast, k); m.back = mix(P.back, P.backFast, k);
+      const k = calm ? 0 : smooth(P.slow, P.fast, m.speed), r = rushing(m.speed);
+      m.fov = mix(P.fov, P.fovFast, k) + r * ((P.rush?.fov ?? 0) - P.fovFast); m.back = mix(P.back, P.backFast, k) + r * ((P.rush?.back ?? 0) - P.backFast);
       m.rise = Math.max(mix(P.up, P.upFast, k), heightAt(p.x - Math.sin(m.yaw) * m.back, p.z + Math.cos(m.yaw) * m.back) - p.y + P.clear);
       last = { x: p.x, y: p.y, z: p.z, vx: v.x, vy: v.y, vz: v.z };
     } else if (dt > 0) {

@@ -318,5 +318,5 @@ export function createPowder({ terrain, look, softAt = null, few = false, plume 
   }
   function reset() { logic.reset(); grains.clear(); puffs.clear(); light.reset(); time = 0; wasAt = -1; shared.uTime.value = 0; }
 
-  return { object3d: group, update, reset, stats: () => ({ grains: grains.alive(time), puffs: puffs.alive(time) }), get snowSunVisibility() { return light.snowSunVisibility; } };
+  return { object3d: group, update, relight: (s) => light.now(s.position), reset, stats: () => ({ grains: grains.alive(time), puffs: puffs.alive(time) }), get snowSunVisibility() { return light.snowSunVisibility; } };
 }

@@ -263,14 +263,14 @@ export function createSnowActs({ route, ground, rock, tree, spot, joints, rnd, g
 
   function hare(places) {
     return alone('hare', places, 1.23 + 0.02 * rnd(), () => (rnd() < 0.5 ? 1 : -1) * (0.2 + 0.6 * rnd()), (b, dt, R, q) => {
-      const v = clamp(q.went.v, 8, 27), start = Math.max(17, 1.6 * v);
+      const v = clamp(q.went.v, 8, 36), start = Math.max(17, 1.6 * v) + Math.max(0, v - 24); // (the faster you come, the longer a start it needs)
       if (b.act === 'home') {
         if (q.far < start + 1.1 * v && q.closing > 2.5 || q.far < 24) { b.act = 'up'; b.since = 0; }
         else { b.nods = (b.nods ?? 2 + 4 * rnd()) - dt; if (b.nods < 0) { b.calm_ = b.calm_ ? 0 : 1; b.nods = b.calm_ ? 3 + 5 * rnd() : 1 + 1.5 * rnd(); } return still(b, dt, R, b.calm_ ?? 1, false); } // now and then its ears go up
       }
       if (b.act === 'up') {
         if (!(b.since > 0.45 && (q.far < start && q.closing > 2.5 || q.far < 17))) return still(b, dt, R, 0, true);
-        b.act = 'ahead'; b.since = 0; b.side = Math.sign(q.beside) || 1; b.zig = -b.side; b.turns = 0; b.thought = 9; b.fast = 23.1 + 0.9 * rnd(); b.out = 0.8 + 0.35 * rnd(); b.lets = 4 + rnd(); b.shown = 0;
+        b.act = 'ahead'; b.since = 0; b.side = Math.sign(q.beside) || 1; b.zig = -b.side; b.turns = 0; b.thought = 9; b.fast = 23.1 + 0.9 * rnd() + clamp(0.9 * (v - 23), 0, 3.5); b.out = 0.8 + 0.35 * rnd(); b.lets = 4 + rnd(); b.shown = 0;
       }
       // flat out before you, across and back: wider when it has the time. It turns once it is over far enough, never twice the same
       const low = (R.eye?.across ?? 0.4) > 0.6, ahead = low ? 5.8 : 10, e = 0.5 * (q.beside + seenAt(b, R, q)) - 0.8 * b.side, wide = clamp(0.17 * q.before, 1.3, 2.8); b.turns -= dt; // (half by your line and half by your picture, which comes round late; a little to one side: right before you your own back hides it)
@@ -289,7 +289,7 @@ export function createSnowActs({ route, ground, rock, tree, spot, joints, rnd, g
 
   function fox(places) {
     return alone('fox', places, 1.15 + 0.10 * rnd(), () => (rnd() - 0.5) * 0.5, (b, dt, R, q) => {
-      const v = clamp(q.went.v, 8, 27), start = 15 + 1.35 * v; b.hunts ??= rnd() < 1 / 3;
+      const v = clamp(q.went.v, 8, 36), start = 15 + 1.35 * v + Math.max(0, v - 23); b.hunts ??= rnd() < 1 / 3;
       if (b.act === 'home') { // along down the slope, a little nearer to where you will pass
         if (q.far > 190 || q.closing < 0 && q.far > 60) return still(b, dt, R, 1, false);
         if (b.hunts && b.state === 'walk' && q.far < 3.1 * v + 2 && q.far > 2.5 * v) { const at = (m) => { const x = b.p.x + Math.sin(b.way) * m, z = b.p.z - Math.cos(b.way) * m; return !shut(x, z) && steep(x, z) < 0.75; }; if (at(1.2) && at(2.2) && at(3.2) && b.pounce(2.0 + 0.5 * rnd())) { b.hunts = false; b.act = 'hunts'; b.since = 0; } }
@@ -298,7 +298,7 @@ export function createSnowActs({ route, ground, rock, tree, spot, joints, rnd, g
       if (b.act === 'hunts') { if (b.state === 'pounce') { if (q.far < 1.75 * v + 6) b.startle(); want.x = want.z = 0; o.calm = 0; o.look = o.face = null; aside(b, R); return step(b, dt, R); } b.act = 'looks'; b.since = 0.3; } // (you're near by now: a short look)
       if (b.act === 'looks') {
         if (b.since < 0.55 || q.far > start && q.closing > 0 && b.since < 5 || q.closing < 0 && q.far > 30) return still(b, dt, R, 0, true);
-        b.act = 'ahead'; b.since = 0; b.side = Math.sign(q.beside) || 1; b.thought = 9; b.fast = 19 + 0.9 * rnd(); b.out = 0.8 + 0.3 * rnd(); b.lets = 3.8 + rnd(); b.shown = 0; b.lane = 1.3 + 1.2 * rnd();
+        b.act = 'ahead'; b.since = 0; b.side = Math.sign(q.beside) || 1; b.thought = 9; b.fast = 19 + 0.9 * rnd() + clamp(0.6 * (v - 23), 0, 3.5); b.out = 0.8 + 0.3 * rnd(); b.lets = 3.8 + rnd(); b.shown = 0; b.lane = 1.3 + 1.2 * rnd();
       }
       const V = b.since < 1.4 ? b.fast : clamp(q.went.v - clamp((q.before - 7.5) * 0.6, -5, 6), 7.5, b.fast), lat = clamp((b.side * b.lane - q.beside) * 0.8 + 0.6 * now.view.turn * (q.before + 5), -8, 8), on = Math.sqrt(Math.max(9, V * V - lat * lat));
       b.flat = q.before < 16;

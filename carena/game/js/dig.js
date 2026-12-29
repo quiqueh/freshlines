@@ -13,12 +13,14 @@
 // the picture can show: it flattens out and the painted line (tracks.js) takes over.
 //
 // createDig({ terrain, look, softAt, skis, ski }) ->   (ski: where the skis' traces begin, dig-place.js)
-//    { object3d, update(state), clear(), setSkis(on), onStencil(cb) }
+//    { object3d, update(state), ahead(points, near), clear(), setSkis(on), onStencil(cb) }
+//    ahead: how the snow opens at the board itself, seen from right above it (eyes-snow.js); after each update, or it is as without: points as
+//           dig-place.js has them, from the board's middle on (at most AHEAD), the last one where the cut ends; near: how much nearer to the eye they count (0..1 of all the depth)
 import * as THREE from 'three';
 import { noiseGLSL } from './shaders/snow.glsl.js';
-import { createDigLogic, LIP_REACH, RAGGED } from './dig-place.js';
+import { createDigLogic, LIP_REACH, RAGGED, AHEAD } from './dig-place.js';
 
-const ROWS = 220, HEAD = ROWS, NOSE = ROWS + 1;  // points kept (0.4 m apart: 88 m), and the two that move with the board
+const ROWS = 220, HEAD = ROWS, NOSE = ROWS + 1, ALL = ROWS + AHEAD;  // points kept (0.4 m apart: 88 m), and those that move with the board: two, or as many as ahead() gives
 const STEP = 0.4;                                 // m
 const TEXELS = 5;                                 // per point
 const FAR = 80;                                   // m: nothing dug beyond this
@@ -34,21 +36,21 @@ float digKept(float ago) { return 1.0 - smoothstep(${f(ROWS * STEP - 20)}, ${f(R
 
 // where a point of the strip is, on the untouched ground
 const placeGLSL = /* glsl */`
-uniform highp sampler2D tDig; uniform int uDigLast; uniform float uDigNow;
+uniform highp sampler2D tDig; uniform int uDigLast; uniform float uDigNow, uDigNear;
 varying vec4 vDig;   // half width, depth, height of the pushed-up snow to the left, to the right
 varying vec4 vDigK;  // lean of the floor, raggedness, width of the lips, scrape
 varying vec4 vDigX;  // m across, m along, m to each ski's cut, how much is left (distance)
 varying vec2 vDigS;  // across, in the world
 ${digFadeGLSL}
 invariant gl_Position;
-vec3 digBase, digN;
+vec3 digBase, digN; float digNear; // (digNear: how much nearer it counts, only at the board itself)
 // between two points; at either end exactly that point's own numbers, so that neighbours share their edge (no hairline)
 vec4 abs3(vec4 v) { return vec4(v.xy, abs(v.z), v.w); }
 vec4 between(vec4 a, vec4 b, float t) { return t <= 0.0 ? a : t >= 1.0 ? b : mix(a, b, t); }
 bool digPlace(float over) { // over: this much past the edge
-  int b = gl_InstanceID, a = b == ${HEAD} ? uDigLast : b == ${NOSE} ? ${HEAD} : (b + ${ROWS - 1}) % ${ROWS};
+  int b = gl_InstanceID, a = b == ${HEAD} ? uDigLast : b > ${HEAD} ? b - 1 : (b + ${ROWS - 1}) % ${ROWS};
   vec4 a4 = texelFetch(tDig, ivec2(4, a), 0), b4 = texelFetch(tDig, ivec2(4, b), 0);
-  digBase = vec3(0.0); digN = vec3(0.0, 1.0, 0.0);
+  digBase = vec3(0.0); digN = vec3(0.0, 1.0, 0.0); digNear = b < ${HEAD} ? 0.0 : b == ${HEAD} ? position.y * uDigNear : uDigNear;
   vec4 a0 = texelFetch(tDig, ivec2(0, a), 0), b0 = texelFetch(tDig, ivec2(0, b), 0);
   vec4 a2 = texelFetch(tDig, ivec2(2, a), 0), b2 = texelFetch(tDig, ivec2(2, b), 0);
   if (b4.w <= 0.0 || a < 0) return false; // starts a line
@@ -60,7 +62,7 @@ bool digPlace(float over) { // over: this much past the edge
   vec2 c = (2.0 * t3 - 3.0 * t2 + 1.0) * a0.xz + (t3 - 2.0 * t2 + t) * L * vec2(a1.y, -a1.x) + (3.0 * t2 - 2.0 * t3) * b0.xz + (t3 - t2) * L * vec2(b1.y, -b1.x);
   vec4 m0 = between(a0, b0, t), m1 = between(a1, b1, t), m4 = between(vec4(a4.xyz, abs(a4.w)), b4, t);
   vec2 S = normalize(m1.xy);
-  vec2 past = vec2(S.y, -S.x) * ((b == ${NOSE} || b3.z < 0.0) && t > 0.999 ? over : a4.w < 0.0 && t < 0.001 ? -over : 0.0); // (a line's two ends)
+  vec2 past = vec2(S.y, -S.x) * (b3.z < 0.0 && t > 0.999 ? over : a4.w < 0.0 && t < 0.001 ? -over : 0.0); // (a line's two ends)
   c += past;
   vDig = between(a2, b2, t); vDigK = between(abs3(a3), abs3(b3), t);
   float apart = m4.z, reach = m4.w;
@@ -151,17 +153,17 @@ void digSurface(vec2 xz, float pix, vec2 under, inout vec2 g) {
 
 export function createDig({ terrain, look, softAt, skis = false, ski = null, powder = null }) {
   let logic = createDigLogic({ softAt, skis, ski, spacing: STEP, powder });
-  const data = new Float32Array(TEXELS * 4 * (ROWS + 2));
-  const tex = new THREE.DataTexture(data, TEXELS, ROWS + 2, THREE.RGBAFormat, THREE.FloatType);
+  const data = new Float32Array(TEXELS * 4 * ALL);
+  const tex = new THREE.DataTexture(data, TEXELS, ALL, THREE.RGBAFormat, THREE.FloatType);
   tex.needsUpdate = true;
-  const uniforms = { tDig: { value: tex }, uDigLast: { value: -1 }, uDigNow: { value: 0 } };
+  const uniforms = { tDig: { value: tex }, uDigLast: { value: -1 }, uDigNow: { value: 0 }, uDigNear: { value: 0 } };
 
   // one stretch between two points, drawn once for each
   const grid = (nx, nt) => {
     const geo = new THREE.InstancedBufferGeometry(), pos = [], idx = [];
     for (let j = 0; j <= nt; j++) for (let i = 0; i <= nx; i++) pos.push(-1 + (2 * i) / nx, j / nt, 0);
     for (let j = 0; j < nt; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1; idx.push(a, b, c, b, c + 1, c); }
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.instanceCount = ROWS + 2;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.instanceCount = ALL;
     return geo;
   };
   const fine = grid(28, 6), outline = grid(4, 6);
@@ -196,7 +198,8 @@ vec4 digOutline() {
       // lit, shaded and textured where the ground was; drawn where it is now
       .replace('#include <project_vertex>', `#include <project_vertex>
 float digA, digB;
-gl_Position = digOn ? projectionMatrix * viewMatrix * vec4(digBase + digN * digH(vDigX.x, digBase.xz, true, digA, digB), 1.0) : vec4(2.0, 2.0, 2.0, 1.0);`),
+gl_Position = digOn ? projectionMatrix * viewMatrix * vec4(digBase + digN * digH(vDigX.x, digBase.xz, true, digA, digB), 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+if (digOn) gl_Position.z -= 2.0 * digNear * gl_Position.w;`),
   });
   // (where it is drawn the mark goes: what is still marked afterwards is empty)
   Object.assign(mat, { side: THREE.DoubleSide, stencilWrite: true, stencilRef: 0, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
@@ -229,13 +232,13 @@ gl_Position = digOn ? projectionMatrix * viewMatrix * vec4(digBase + digN * digH
   };
 
   const n = { x: 0, y: 1, z: 0 };
-  function write(row, p, along, joined) {
+  function write(row, p, along, joined, ends = false) {
     const o = row * TEXELS * 4, y = terrain.heightAt(p.x, p.z), at = (side) => terrain.heightAt(p.x + p.sx * p.reach * side, p.z + p.sz * p.reach * side) - y;
     terrain.normalAt(p.x, p.z, n);
-    data.set([p.x, y, p.z, along, p.sx, p.sz, at(-1), at(1), p.half, p.depth, p.left, p.right, p.tilt, p.rag, p.lip, p.scrape, n.x, n.z, p.apart, joined ? p.reach : -p.reach], o);
+    data.set([p.x, y, p.z, along, p.sx, p.sz, at(-1), at(1), p.half, p.depth, p.left, p.right, p.tilt, p.rag, ends ? -p.lip : p.lip, p.scrape, n.x, n.z, p.apart, joined ? p.reach : -p.reach], o);
   }
   const hide = (row) => { data[row * TEXELS * 4 + 19] = -1; };
-  let next = 0, last = -1, along = 0, lastPt = null, live = false;
+  let next = 0, last = -1, along = 0, lastPt = null, live = false, kept = false;
   function keep(p, joined) {
     if (lastPt && joined) along += Math.hypot(p.x - lastPt.x, p.z - lastPt.z);
     write(next, p, along, joined);
@@ -249,20 +252,29 @@ gl_Position = digOn ? projectionMatrix * viewMatrix * vec4(digBase + digN * digH
     if (!r.down) {
       if (live) { // it ends here: the last point has no depth
         const o = last * TEXELS * 4; data[o + 9] = data[o + 10] = data[o + 11] = 0; data[o + 14] = -Math.abs(data[o + 14]);
-        hide(HEAD); hide(NOSE); live = false; lastPt = null; tex.needsUpdate = true;
+        for (let i = HEAD; i < ALL; i++) hide(i); live = false; lastPt = null; tex.needsUpdate = true;
       }
       return;
     }
     if (r.start) keep(r.start, false);
-    if (r.keep) keep(r.keep, true);
+    if (r.keep) keep(r.keep, true); kept = !!r.keep;
     const at = along + Math.hypot(r.head.x - lastPt.x, r.head.z - lastPt.z);
-    uniforms.uDigNow.value = at; write(HEAD, r.head, at, true); write(NOSE, r.nose, at + 0.6, true);
-    live = true; tex.needsUpdate = true;
+    uniforms.uDigNow.value = at; write(HEAD, r.head, at, true); write(NOSE, r.nose, at + 0.6, true, true);
+    for (let i = NOSE + 1; i < ALL; i++) hide(i);
+    live = true; tex.needsUpdate = true; uniforms.uDigNear.value = 0;
+  }
+  function ahead(points, near = 0) {
+    if (!live || points.length < 2) return;
+    const at = uniforms.uDigNow.value, from = points[0];
+    if (kept) { write(last, from, along, true); lastPt = from; } // (what stays behind goes on from it without a step)
+    points.forEach((p, i) => write(HEAD + i, p, at + Math.hypot(p.x - from.x, p.z - from.z), true, i === points.length - 1));
+    for (let i = HEAD + points.length; i < ALL; i++) hide(i);
+    uniforms.uDigNear.value = near;
   }
   function clear() {
-    logic.reset(); for (let i = 0; i < ROWS + 2; i++) hide(i);
+    logic.reset(); for (let i = 0; i < ALL; i++) hide(i);
     next = 0; last = -1; along = 0; lastPt = null; live = false; uniforms.uDigLast.value = -1; tex.needsUpdate = true;
   }
   clear();
-  return { object3d: group, update, clear, setSkis(on) { logic = createDigLogic({ softAt, skis: on, ski, spacing: STEP, powder }); clear(); }, onStencil(cb) { stencilCb = cb; } };
+  return { object3d: group, update, ahead, clear, setSkis(on, own = ski) { logic = createDigLogic({ softAt, skis: on, ski: own, spacing: STEP, powder }); clear(); }, onStencil(cb) { stencilCb = cb; } };
 }

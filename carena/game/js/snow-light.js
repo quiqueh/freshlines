@@ -27,5 +27,7 @@ export function createSnowLight({ terrain, look, sun, sky }) {
     sun.set(sc[0] * sunVis, sc[1] * sunVis, sc[2] * sunVis);
     sky.set(sk[0], sk[1], sk[2]);
   }
-  return { update, reset() { timer = 0; }, get snowSunVisibility() { return snowVis; } };
+  /** the light has just changed (another weather): all of it now, not little by little */
+  function now(p) { sunVis = sunVisible(p); snowVis = sunVisible(p, 0.05); timer = 0; update(p, 0); }
+  return { update, now, reset() { timer = 0; }, get snowSunVisibility() { return snowVis; } };
 }

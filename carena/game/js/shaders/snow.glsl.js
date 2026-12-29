@@ -92,11 +92,14 @@ vec3 aerialPerspective(vec3 color, vec3 wp) {
   if (cameraPosition.y > uCloudLayer.y + CLOUD_BILLOW && rd.y < -1e-3) {
     // looking down onto the cloud: its billowed top where the ray meets it, lit by the sun where it
     // faces it (the finest billows only within ~1.5 km)
-    vec2 e = cameraPosition.xz + rd.xz * (uCloudLayer.y - cameraPosition.y) / rd.y;
+    float reach = (uCloudLayer.y - cameraPosition.y) / rd.y;
+    if (uSeaOfMist > 0.0) reach = min(reach, d); // (what stands before it meets the mist where it stands, not far behind)
+    vec2 e = cameraPosition.xz + rd.xz * reach;
     vec3 b = cloudTopShape(e, distance(e, cameraPosition.xz) < 1500.0);
     top = uCloudLayer.y + b.x;
     vec3 n = normalize(vec3(-b.y, 1.0, -b.z));
     shade = clamp(0.6 + 0.4 * dot(n, uSunDirW) / max(uSunDirW.y, 0.25), 0.55, 1.2);
+    if (uSeaOfMist > 0.0) shade = mix(1.0, shade, smoothstep(CLOUD_BILLOW, CLOUD_BILLOW + 90.0, cameraPosition.y - uCloudLayer.y)); // (calmer as you come down to it: lower than that it is one even light)
   } else {
     top = cloudTopHere();
   }
@@ -132,11 +135,11 @@ float slabLen(float y0, float dy, float d, float a, float b) {
 }
 vec3 weatherFog(vec3 color, vec3 ro, vec3 rd, float d, float top, float topShade) {
   float tau = uFogDensity * d;
-  vec3 light = uFogLight + uFogSun / pow(1.25 - dot(rd, uFogSunDir), 1.5);
+  vec3 glow = uFogSun / pow(1.25 - dot(rd, uFogSunDir), 1.5), light = uFogLight + glow;
   if (uCloudLayer.w > 0.0) {
     float base = uCloudLayer.x, fr = uCloudLayer.z;
     float tc = uCloudLayer.w * (slabLen(ro.y, rd.y, d, base, top) + CLOUD_FRINGE * slabLen(ro.y, rd.y, d, top, top + fr));
-    vec3 cl = mix(uCloudBaseLight, uCloudTopLight * topShade, smoothstep(base, top + fr, clamp(ro.y, base, top + fr)));
+    vec3 cl = mix(uCloudBaseLight, uCloudTopLight * topShade, smoothstep(base, top + fr, clamp(ro.y, base, top + fr))) + glow;
     light = (tau * light + tc * cl) / max(tau + tc, 1e-6);
     tau += tc;
   }
@@ -154,7 +157,10 @@ const float CLOUD_BILLOW = 100.0; // the top stays within this of uCloudLayer.y
 vec3 cloudTopShape(vec2 xz, bool fine) {
   if (uSeaOfMist > 0.0) { // seen from high over it, out to the horizon: long soft swells, the smaller ones only where they're big enough to see
     float far = distance(xz, cameraPosition.xz), k1 = 1.0 - smoothstep(9000.0, 26000.0, far), k2 = 1.0 - smoothstep(2500.0, 9000.0, far);
-    vec3 s = tnoised(xz / 2600.0 + 1.7), t = tnoised(xz / 900.0 + 6.3), u = tnoised(xz / 310.0 + 2.9);
+    // (from low over it a pixel spans so much of it far out that a swell would show as streaks: each only while it is wider than that)
+    float span = 0.0009 * far * far / max(cameraPosition.y - uCloudLayer.y, 1.0), k0 = 1.0 - smoothstep(1000.0, 2600.0, span);
+    k1 *= 1.0 - smoothstep(360.0, 900.0, span); k2 *= 1.0 - smoothstep(124.0, 310.0, span);
+    vec3 s = tnoised(xz / 2600.0 + 1.7) * k0, t = tnoised(xz / 900.0 + 6.3), u = tnoised(xz / 310.0 + 2.9);
     return vec3(62.0 * s.x + 26.0 * t.x * k1 + 8.0 * u.x * k2, 62.0 / 2600.0 * s.yz + 26.0 / 900.0 * t.yz * k1 + 8.0 / 310.0 * u.yz * k2) * vec3(1.0, 3.2, 3.2);
   }
   vec3 a = tnoised(xz / 420.0 + 3.7), b = tnoised(xz / 110.0 + 9.1);
@@ -189,7 +195,7 @@ float weatherSun(vec3 wp) {
   float top = wp.y < uCloudLayer.y - CLOUD_BILLOW - 200.0 ? uCloudLayer.y : cloudTopHere();
   float core = max(top - max(wp.y, uCloudLayer.x), 0.0);
   float fringe = clamp(top + fr - max(wp.y, top), 0.0, fr);
-  return exp(-uCloudLayer.w * (core + CLOUD_FRINGE * fringe) / max(uSunDirW.y, 0.05));
+  return cloudShade(wp) * exp(-uCloudLayer.w * (core + CLOUD_FRINGE * fringe) / max(uSunDirW.y, 0.05)); // (theirs goes on down to the mist, or it would end in a line)
 }
 `;
 
@@ -202,6 +208,7 @@ export const snowSunGLSL = /* glsl */`
 uniform float uSnowTone;        // how white the snow is, against a fresh field's
 uniform float uSnowBite;        // how much more the sun shows its slopes
 uniform vec3 uSnowWarm, uSnowCool;
+uniform float uSoftSun;         // under cloud: how much more light comes from the hidden sun's side (0: from all round), so the humps can be read
 vec3 snowSun(float facing, float slope) { // this bit of snow, and the slope it's on: 0 edge-on .. 1 straight at the sun
   slope = max(slope, 0.08);
   return mix(uSnowCool, uSnowWarm, smoothstep(0.12, 0.62, facing)) * 1.46
@@ -213,7 +220,7 @@ export const snowParsGLSL = /* glsl */`
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
 uniform sampler2D tMask;        // near grid: R piste, G forest, B rock
-uniform sampler2D tPiste;       // near grid, R32F: signed lateral offset from piste centreline (m)
+uniform sampler2D tPiste;       // near grid, R32F: signed lateral offset from piste centreline (m); with ROCK_WALLS 1 in the cells of a wall instead
 uniform vec4 uNearBounds;       // near data bounds: xmin, zmin, xmax, zmax
 uniform vec2 uNearSize;         // near grid size (texels)
 uniform vec4 uNearRect;         // near rectangle (where near data is used): xmin, zmin, xmax, zmax
@@ -319,6 +326,7 @@ uniform sampler2D tReliefWide;  // 48 m a side: wind-cut ridges, drifts, lumps
 uniform sampler2D tReliefFine;  // 6 m a side: ripples, crust, crumbs
 ${snowSunGLSL}
 float gForm = 0.0;
+float gSide = 0.0;
 uniform vec3 uSnowBounce;       // sunlight from the snow all round, back into the shade
 // the tile laid at two of many places, one fading into the other (pick, 0..1, wanders slowly): no visible repeat.
 // Only moved, never turned: what each point knows about the sun holds for one direction
@@ -390,6 +398,39 @@ vec2 cragDetail(vec2 p, float pix, out float hval) {
   hval = 1.4 + 0.50 * n.x + 0.30 * m.x + 0.26 * a.x * f2 + 0.20 * b.x * f3;
   return g;
 }
+#ifdef ROCK_STONE
+// a picture of stone instead (pipeline/rocks/stone.py; look.js, stone): laid on from three sides, one melting into the next
+uniform sampler2D tStone;        // its colour
+uniform sampler2D tStoneRelief;  // how it slopes to the right and upwards (0.5: flat), how high
+uniform vec3 uStone;             // m a picture covers, how deep its relief is; m it covers on a wall of the mountain
+#ifdef SNOW_CRAG
+varying vec3 vStone;             // which way a rock faces (x, z), and a number of its own, 0..1
+#endif
+// the picture at two of many places, one giving way to the other along its cracks (pick wanders slowly): no visible repeat
+void stoneSide(vec2 uv, vec2 dx, vec2 dy, float w, inout vec3 colour, inout vec3 relief) {
+  if (w <= 0.0) return;
+  float k = 6.0 * tvnoise(uv * 0.31 + 4.7) + 20.0, i = floor(k), f = k - i;
+  vec2 a = fract(sin(vec2(3.0, 7.0) * i) * 43.7), b = fract(sin(vec2(3.0, 7.0) * (i + 1.0)) * 43.7);
+  vec3 ra = f < 0.75 ? textureGrad(tStoneRelief, uv + a, dx, dy).rgb : vec3(0.0), rb = f > 0.25 ? textureGrad(tStoneRelief, uv + b, dx, dy).rgb : vec3(0.0);
+  float t = f <= 0.25 ? 0.0 : f >= 0.75 ? 1.0 : smoothstep(0.42, 0.58, f + 0.5 * (rb.z - ra.z) * (1.0 - abs(4.0 * f - 2.0)));
+  relief += w * mix(ra, rb, t);
+  if (t < 1.0) colour += w * (1.0 - t) * textureGrad(tStone, uv + a, dx, dy).rgb;
+  if (t > 0.0) colour += w * t * textureGrad(tStone, uv + b, dx, dy).rgb;
+}
+// the same relief, only its ledges and steps: what holds snow and what lets it slide (lod: how much of the small is left out)
+vec3 stoneLedge(vec2 uv, float w, float lod) {
+  if (w <= 0.0) return vec3(0.0);
+  float k = 6.0 * tvnoise(uv * 0.31 + 4.7) + 20.0, i = floor(k), f = k - i;
+  vec3 a = textureLod(tStoneRelief, uv + fract(sin(vec2(3.0, 7.0) * i) * 43.7), lod).rgb, b = textureLod(tStoneRelief, uv + fract(sin(vec2(3.0, 7.0) * (i + 1.0)) * 43.7), lod).rgb;
+  return w * mix(a, b, smoothstep(0.42, 0.58, f + 0.5 * (b.z - a.z) * max(0.0, 1.0 - abs(4.0 * f - 2.0))));
+}
+// p in pictures, w how much of each side, way another place for the side that faces the other way, own for every rock
+void stoneOn(vec3 p, vec3 dx, vec3 dy, vec3 w, vec3 way, vec2 own, inout vec3 colour, inout vec3 slope, inout float high) {
+  vec3 r = vec3(0.0); stoneSide(p.zy + own + way.x, dx.zy, dy.zy, w.x, colour, r); slope += vec3(0.0, 2.0 * r.y - w.x, 2.0 * r.x - w.x); high += r.z;
+  r = vec3(0.0); stoneSide(p.xz + own.yx + way.y, dx.xz, dy.xz, w.y, colour, r); slope += vec3(2.0 * r.x - w.y, 0.0, 2.0 * r.y - w.y); high += r.z;
+  r = vec3(0.0); stoneSide(p.xy + own + 0.5 + way.z, dx.xy, dy.xy, w.z, colour, r); slope += vec3(2.0 * r.x - w.z, 2.0 * r.y - w.z, 0.0); high += r.z;
+}
+#endif
 #endif
 `;
 
@@ -403,6 +444,11 @@ export const snowSurfaceGLSL = /* glsl */`
   vec3 dpx = dFdx(wp), dpy = dFdy(wp);
   float pix = max(length(dpx), length(dpy)); // metres per pixel
   float camDist = length(wp - cameraPosition);
+#ifdef ROCK_STONE
+  // the way the face itself looks, its shading left out (from where the camera is: right up to it wp has too few digits for this)
+  vec3 facex = dFdx(vViewPosition), facey = dFdy(vViewPosition), face = nG;
+  if (nG.y < 0.96) face = (vec4(normalize(cross(facex, facey)), 0.0) * viewMatrix).xyz; // (level snow has no need of it)
+#endif
 
   // ---- masks: near data where available, altitude/slope rules elsewhere ----
   float nLarge = tvnoise(wp.xz / 140.0) + 0.5 * tvnoise(wp.xz / 47.0 + 3.1);
@@ -432,7 +478,21 @@ export const snowSurfaceGLSL = /* glsl */`
   float rock = mix(rockRule, nm.b, wMask);
   float exposure = mix(exposureRule, nm4.a, wMask);
 #ifdef SNOW_CRAG
+  float lain = exposure;
   piste = 0.0; forest = 0.0; rock = 1.12 + 1.2 * (1.0 - smoothstep(0.25, 0.6, nG.y)); exposure = 0.4; // a block of granite (crags.js): all rock, snow only where it's flat on top
+#ifdef ROCK_STONE
+  if (vStone.z > 1.5) { rock = 0.0; exposure = vStone.z > 2.5 ? lain : 0.15; } // (the snow on it and against it: crag-snow.js)
+#endif
+#elif defined(ROCK_STONE)
+  // too steep for snow to lie on; close by, the face itself says so (at the foot of a wall its shading is still half the snow's below)
+  float upright = min(nG.y, mix(abs(face.y), 1.0, smoothstep(0.15, 0.4, pix)));
+  float wall = 1.0;
+#ifdef ROCK_WALLS
+  // (only on a wall: a small steep bit in a slope of snow would be a square of stone; terrain-walls.js)
+  vec2 cell = nearUV(wp.xz) * uNearSize - 0.5;
+  if (upright < 0.72 && all(greaterThan(cell, vec2(0.0))) && all(lessThan(cell, uNearSize - 1.0))) wall = texelFetch(tPiste, ivec2(cell), 0).r;
+#endif
+  if (upright < 0.72) rock = max(rock, wall * 1.5 * smoothstep(0.64, 0.50, upright + 0.05 * tvnoise(wp.xz / 5.3 + wp.y / 3.1)));
 #endif
   // ragged forest edges and clumps/clearings instead of a flat raster patch
   float clump = 0.0;
@@ -573,6 +633,15 @@ export const snowSurfaceGLSL = /* glsl */`
   // far away (a pixel spans metres) the relief is below a pixel: a coarse tone instead (cheap, and the
   // fine noise sampled that sparsely would only thrash the texture cache)
   bool rockFine = rockLive && pix < 3.0;
+  bool stoneHere = false;
+  vec3 stone = vec3(0.0);
+#ifdef ROCK_STONE
+  float stoneHigh = 0.5; // how high its relief stands here: a crack is low
+  vec3 shelf = vec3(0.0); // its relief as the snow feels it: without the small, or every pit makes a speck
+  stoneHere = rockLive;
+  vec3 stoneMean = vec3(0.0);
+  if (rockLive) stoneMean = textureLod(tStone, vec2(0.5), 16.0).rgb; // (all of it in one)
+#endif
   if (rockLive && !rockFine) {
     rockH = 1.4 + 0.5 * tvnoise(wp.xz / 37.0 + 3.0);
     rn = 0.5 * tvnoise(wp.xz / 19.0 + 7.0);
@@ -586,7 +655,7 @@ export const snowSurfaceGLSL = /* glsl */`
     float hY = 0.0, hS = 0.0;
 #ifdef ROCK_GRANITE
     q = wp;
-    vec2 gY = wy > 0.02 ? cragDetail(q.xz, pix, hY) : vec2(0.0), gS = ws > 0.02 ? cragDetail((faceX ? q.zy : q.xy) + 13.7, pix, hS) : vec2(0.0);
+    vec2 gY = wy > 0.02 && !stoneHere ? cragDetail(q.xz, pix, hY) : vec2(0.0), gS = ws > 0.02 && !stoneHere ? cragDetail((faceX ? q.zy : q.xy) + 13.7, pix, hS) : vec2(0.0);
 #else
     vec2 gY = rockDetail(q.xz, pix, hY);                                      // top-down: (x, z)
     vec2 gS = ws > 0.02 ? rockDetail((faceX ? q.zy : q.xy) + 13.7, pix, hS) : vec2(0.0); // upright plane
@@ -594,7 +663,46 @@ export const snowSurfaceGLSL = /* glsl */`
     vec3 pS = faceX ? vec3(0.0, gS.y, gS.x) : vec3(gS.x, gS.y, 0.0);
     rockP = wy * vec3(gY.x, 0.0, gY.y) + ws * pS;
     rockH = wy * hY + ws * hS;
-    rn = wy * tvnoise(q.xz / 2.3) + ws * tvnoise((faceX ? q.zy : q.xy) / 2.3);
+    if (!stoneHere) rn = wy * tvnoise(q.xz / 2.3) + ws * tvnoise((faceX ? q.zy : q.xy) / 2.3);
+#ifdef ROCK_STONE
+    if (stoneHere) {
+      // along the rock's own sides, and from another place in the picture for every rock and side
+      vec2 X = vec2(1.0, 0.0), own = vec2(0.0);
+#ifdef SNOW_CRAG
+      X = normalize(vStone.xy); own = fract(vStone.z * vec2(17.3, 71.9));
+#endif
+      mat3 to = mat3(X.x, 0.0, -X.y, 0.0, 1.0, 0.0, X.y, 0.0, X.x); // world -> the rock's own frame
+      vec3 l = to * wp, lx = to * dpx, ly = to * dpy, ln = to * nG, w3 = pow(abs(ln), vec3(8.0)), slope = vec3(0.0);
+      w3 *= 0.002 + smoothstep(0.38, 0.64, abs(to * face)); // (its shading rounds off sooner than its shape: no picture smeared along a face that isn't its own)
+      w3 = max(w3 / (w3.x + w3.y + w3.z) - 0.05, 0.0); w3 /= w3.x + w3.y + w3.z;
+      float high = 0.0;
+#ifdef SNOW_CRAG
+      stoneOn(l / uStone.x, lx / uStone.x, ly / uStone.x, w3, step(0.0, ln) * 0.37, own, stone, slope, high);
+      rockH = 1.4 + 0.9 * (high - 0.5);
+      vec3 p = l / uStone.x, way = step(0.0, ln) * 0.37; float lod = max(3.0, log2(1024.0 * pix / uStone.x)), big = 1.0 - smoothstep(0.10, 0.16, pix); // (further off the cracks are too fine to see)
+      vec3 sx = vec3(0.0), sy = sx, sz = sx;
+      if (big > 0.0) { sx = stoneLedge(p.zy + own + way.x, w3.x, lod); sy = stoneLedge(p.xz + own.yx + way.y, w3.y, lod); sz = stoneLedge(p.xy + own + 0.5 + way.z, w3.z, lod); }
+#else
+      // a wall of the mountain: the same stone much larger, for its great joints and ledges, and close to its own size over that
+      float big = 1.0 - smoothstep(1.2, 3.0, pix), fine = 1.0 - smoothstep(0.06, 0.24, pix);
+      stoneOn(l / uStone.z, lx / uStone.z, ly / uStone.z, w3, step(0.0, ln) * 0.37, own, stone, slope, high);
+      stone = mix(stoneMean, stone, big); slope *= big;
+      if (fine > 0.0) {
+        vec3 c2 = vec3(0.0), s2 = vec3(0.0); float h2 = 0.0;
+        stoneOn(l / uStone.x, lx / uStone.x, ly / uStone.x, w3, step(0.0, ln) * 0.37, own, c2, s2, h2);
+        stone *= mix(vec3(1.0), c2 / stoneMean, fine); slope += s2 * fine;
+      }
+      // the snow lies on its ledges, and in patches as wide as a rider is long and more
+      vec3 p = l / uStone.z, way = step(0.0, ln) * 0.37; float lod = max(3.5, log2(1024.0 * pix / uStone.z));
+      vec3 sx = stoneLedge(p.zy + way.x, w3.x, lod), sy = stoneLedge(p.xz + way.y, w3.y, lod), sz = stoneLedge(p.xy + 0.5 + way.z, w3.z, lod);
+      vec2 pY = q.xz, pS = (faceX ? q.zy : q.xy) + 13.7; const mat2 M = mat2(0.8, 0.6, -0.6, 0.8);
+      rockH = 1.4 + wy * (0.50 * tvnoise(pY / 4.7 + 3.3) + 0.30 * tvnoise(M * pY / 1.9 + 8.1)) + ws * (0.50 * tvnoise(pS / 4.7 + 3.3) + 0.30 * tvnoise(M * pS / 1.9 + 8.1)) + 0.6 * big * (sx.z + sy.z + sz.z - 0.5);
+#endif
+      rockP = uStone.y * (slope * to); // (back to the world)
+      shelf = uStone.y * big * (vec3(2.0 * (sy.x + sz.x) - w3.y - w3.z, 2.0 * (sx.y + sz.y) - w3.x - w3.z, 2.0 * (sx.x + sy.y) - w3.x - w3.y) * to);
+      stoneHigh = mix(0.5, sx.z + sy.z + sz.z, big);
+    }
+#endif
   }
 
   vec3 nSnow = normalize(nG + vec3(-g.x, 0.0, -g.y));
@@ -608,8 +716,21 @@ export const snowSurfaceGLSL = /* glsl */`
   float thinning = 0.8 - uSnowDepth; // > 0: less snow than a good winter day, < 0: more
   // deep snow buries it: deep powder leaves only the steepest, most exposed rock; knee-deep none
   float buried = 2.0 * max(0.0, uSnowDepth - 0.8), gone = 1.0 - smoothstep(1.1, 1.2, uSnowDepth);
-  float rockCover = smoothstep(0.43, 0.57, rock + 0.5 * (rockH - 1.4) - 1.5 * (nRock.y - nG.y) - 0.7 * (1.0 - steepRock) + 0.35 * thinning - buried);
+  float ledge = nRock.y - nG.y;
+#ifdef ROCK_STONE
+  if (rockFine) ledge = normalize(nG - 2.2 * (shelf - nG * dot(shelf, nG))).y - nG.y;
+#endif
+  float rockCover = smoothstep(0.43, 0.57, rock + 0.5 * (rockH - 1.4) - 1.5 * ledge - 0.7 * (1.0 - steepRock) + 0.35 * thinning - buried);
   rockCover *= rockLive ? gone : 0.0;
+#ifdef ROCK_STONE
+  // and what the wind has blown into it: on the small ledges and in the cracks of a steep face, more of it where the wind
+  // comes from, in places more than in others
+  if (rockFine && rockCover > 0.0) {
+    float into = max(0.0, -dot(nG.xz, uWindDir)), place = tvnoise(wp.xz / 2.9 + wp.y / 1.7 + 11.0);
+    float caught = ledge + 0.7 * (0.5 - stoneHigh) + 0.16 * place + 0.12 * into - 0.08 * thinning;
+    rockCover *= 1.0 - smoothstep(0.22, 0.32, caught) * smoothstep(-0.25, 0.05, nG.y);
+  }
+#endif
 
   // ---- bare ground: where exposure beats the snow depth (wind-scoured crests first, then steep sunny
   // slopes, then the rest as the snow thins); patchy, broken edges; never on pistes or under forest ----
@@ -661,11 +782,19 @@ export const snowSurfaceGLSL = /* glsl */`
   vec3 rockAlb = mix(vec3(0.10, 0.098, 0.094), vec3(0.30, 0.29, 0.275), rockTone);
   if (rockCover > 0.0) rockAlb = mix(rockAlb, rockAlb * vec3(1.12, 0.98, 0.82), smoothstep(-0.2, 0.6, tvnoise(wp.xz / 63.0 + 4.4)));
 #ifdef ROCK_GRANITE
-  // pale granite, darker where the water runs down it, yellow-green lichen in spots on what the sun reaches
-  float run = tvnoise(vec2((abs(nG.x) > abs(nG.z) ? wp.z : wp.x) / 0.9, wp.y / 14.0) + 3.0) + 0.5 * tvnoise(vec2((abs(nG.x) > abs(nG.z) ? wp.z : wp.x) / 0.31, wp.y / 9.0) + 7.0);
-  float spot = tvnoise(wp.xz / 1.3 + wp.y / 1.7 + 4.0) + 0.6 * tvnoise(wp.xz / 0.33 + wp.y / 0.4 + 9.0) * octaveFade(0.33, pix);
-  rockAlb = mix(vec3(0.17, 0.165, 0.16), vec3(0.40, 0.385, 0.365), rockTone) * (1.0 - 0.34 * smoothstep(0.1, 0.65, run) * (1.0 - smoothstep(0.5, 0.9, nG.y))) * (1.0 - 0.72 * gCrack);
-  rockAlb = mix(rockAlb, vec3(0.30, 0.29, 0.15), 0.42 * smoothstep(0.42, 0.72, spot));
+  if (!stoneHere) {
+    // pale granite, darker where the water runs down it, yellow-green lichen in spots on what the sun reaches
+    float run = tvnoise(vec2((abs(nG.x) > abs(nG.z) ? wp.z : wp.x) / 0.9, wp.y / 14.0) + 3.0) + 0.5 * tvnoise(vec2((abs(nG.x) > abs(nG.z) ? wp.z : wp.x) / 0.31, wp.y / 9.0) + 7.0);
+    float spot = tvnoise(wp.xz / 1.3 + wp.y / 1.7 + 4.0) + 0.6 * tvnoise(wp.xz / 0.33 + wp.y / 0.4 + 9.0) * octaveFade(0.33, pix);
+    rockAlb = mix(vec3(0.17, 0.165, 0.16), vec3(0.40, 0.385, 0.365), rockTone) * (1.0 - 0.34 * smoothstep(0.1, 0.65, run) * (1.0 - smoothstep(0.5, 0.9, nG.y))) * (1.0 - 0.72 * gCrack);
+    rockAlb = mix(rockAlb, vec3(0.30, 0.29, 0.15), 0.42 * smoothstep(0.42, 0.72, spot));
+  }
+#ifdef ROCK_STONE
+  if (stoneHere && rockCover > 0.0) rockAlb = (rockFine ? stone : stoneMean) * (1.0 + 0.20 * octaveFade(9.0, pix) * tvnoise(wp.xz / 9.0 + wp.y / 7.0 + 2.0) + 0.18 * tvnoise(wp.xz / 71.0 + wp.y / 43.0 + 6.0)); // (far off: its colour, no more)
+#ifndef SNOW_CRAG
+  if (stoneHere) rockAlb *= mix(vec3(1.0), vec3(0.955, 1.0, 0.965), smoothstep(0.1, 0.5, pix)); // (from afar its rust, a whole hillside of it, looked pink)
+#endif
+#endif
 #endif
 
   snowAlb *= 1.0 - 0.07 * thinSnow * (1.0 - groundCover);
@@ -730,6 +859,7 @@ export const snowSurfaceGLSL = /* glsl */`
   gHollow *= snowFrac;
   gForm = uCalm * snowFrac * (nW.y - nG.y); // how much more sky a fold sees than the slope it lies on: what gives snow its shape in the shade
   gSnow = snowFrac;
+  gSide = snowFrac * dot(2.0 * nW.xz - nG.xz, normalize(uSunDirW.xz)); // turned towards the sun's side (more than 0) or away from it; the small shapes count double
   gSunSlope = saturate((dot(nGround, uSunDirW) + gWrap) / (1.0 + gWrap));
 #else
   gWrap = 0.22 * snowFrac;

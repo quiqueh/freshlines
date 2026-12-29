@@ -15,12 +15,24 @@
 //                                               aim: { along, back } in place of q: where the knuckles point, where the back of the hand faces.
 //                                               wrist: { roll, bend, side } instead: the hand goes with the forearm, turned so much from easy.
 //                                               on: 'shoulder': p and aim are [ahead, up, outwards] from the shoulder and q against the chest
+//                                               down: 0..1, how much this hand goes for the snow, past the `over` below
+//                                               hold: { p, along, back, by, much }: it has hold of something there: the wrist at p, the knuckles pointing along, the
+//                                               back of the hand facing back, all in the figure's frame; much: 0 not yet .. 1 exactly so, whatever else is asked;
+//                                               by: m it goes round on its way there and back, so not through a knee
 //     shrug: [left, right] { up, fwd }          shoulder raised, brought forward, on top of what reaching does
 //     feet: [left, right] { p, q, knee }        the ankle; the boot's turn from rest; knee: a direction it would rather point
-//     fingers: [left, right] { curl: [thumb, index, middle, ring, little], spread }   0 as at rest, 1 a fist, -0.4 stretched
+//                                               (hands and feet) sure: how much it insists on that direction, 1 if not said (a body thrown about: fall-body.js)
+//     fingers: [left, right] { curl: [thumb, index, middle, ring, little], spread }   0 as at rest, 1 a fist, -0.4 stretched; [a, b, c] in place of one: joint by joint, from the knuckle on
 //     snow: { p, n, over }                      hands stay this far over the plane through p with normal n
+//                                               slides: 0..1, how much of the sliding out over it (snow.slide) there is, 1 if not said (coming out of a fall: fall-body.js)
+//     shell: { side, turn, foot(i, by) }        ski boots: the shin tips forward in them, but sideways only `side` degrees and turned under it only
+//                                               `turn` [least, most]; past that the ski goes with the leg: foot(i, by) tips it `by` more (rad, to his right +)
+//                                               and gives its { p, q }
 //     legs: [least, most]                       m from hip joint to ankle: the hips come down (or up) to where both legs reach
-//     balance: { over, up, share }              the hips moved so that the body's weight stands over this point, along up (0..1)
+//     balance: { over, up, share, side, set }   the hips moved so that the body's weight stands over this point, along up (0..1);
+//                                               side: how much of that also sideways, if not all: 0, only ahead and back (x), across they stay where they were asked
+//                                               set: 0..1, how much they stay just where they were asked after all; quick: 0..1, how much sooner they come down
+//                                               again from where stiff boots held them up (a hand is on its way to something)
 //   }
 //   mass() -> where the body's weight is
 //   chain: what came of it, for tests and for moving the body: { arms, legs: [{ bend, reach, ... }], spine, head }
@@ -174,8 +186,15 @@ export function createJoints(rest) {
   // a hand the snow or a leg holds back keeps its arm long: it slides out over the snow (that way: snow.slide, each hand's own) instead of folding the elbow. L: how far from the shoulder it was asked
   const slide = (w, home, L, n, way, all) => { const v = V.sub(w, home), h = V.dot(v, n), flat = V.sub(v, V.mul(n, h)), want = L * L - h * h - V.dot(flat, flat), b = V.dot(flat, way); return want > 0 ? V.mul(way, want / (Math.sqrt(b * b + want) + Math.abs(b) + (b - Math.abs(b)) * all + 1e-6)) : [0, 0, 0]; }; // (all: from under his body, out the whole way)
   // ...and never locks it: the last of an arm's length is given out ever more slowly, down to a bend of 16 degrees
+  const round = (w, { by, much, over }, s, { L1, L2 }) => { const r = V.add(w, V.mul(by, 4 * much * (1 - much) + 4 * Math.min(0.3, Math.max(0, V.len(V.sub(w, s)) - 0.98 * (L1 + L2))))); return over ? V.add(r, V.mul(over, 4 * much * (1 - much))) : r; }; // (and while he isn't down to it yet, the arm straight; over: more of it, only on the way)
   const soft = (w, s, { L1, L2 }) => { const at = (deg) => Math.sqrt(L1 * L1 + L2 * L2 + 2 * L1 * L2 * Math.cos(deg * D)), a = at(42), b = at(16), v = V.sub(w, s), far = V.len(v); return far <= a ? w : V.add(s, V.mul(v, (a + (b - a) * Math.tanh((far - a) / (b - a))) / far)); };
-  const offSnow = (w, s) => { if (!s) return w; const d = s.over - V.dot(V.sub(w, s.p), s.n), k = 0.13; return d < -k ? w : V.add(w, V.mul(s.n, d > k ? d : (d + k) ** 2 / (4 * k))); };
+  // a hand that goes for the snow (hands[i].down, 0..1): straight down till the fist is on it, or as far as a nearly straight arm gets
+  const WRIST = 0.12; // m: the wrist over the snow with the knuckles on it
+  const toSnow = (w, from, s, much, { L1, L2 }) => {
+    const most = 0.985 * (L1 + L2), v = V.sub(w, from), y = V.dot(v, s.n), flat = V.sub(v, V.mul(s.n, y)), far = V.len(flat), low = Math.max(-0.97 * most, Math.min(y, WRIST - V.dot(V.sub(from, s.p), s.n)));
+    const to = y + (low - y) * much, room = Math.sqrt(Math.max(1e-4, most * most - to * to)); return V.add(from, V.add(V.mul(s.n, to), far > room ? V.mul(flat, room / far) : flat));
+  };
+  const offSnow = (w, s) => { if (!s) return w; const d = s.over - V.dot(V.sub(w, s.p), s.n), k = s.soft ?? 0.13; return d < -k ? w : V.add(w, V.mul(s.n, d > k ? d : (d + k) ** 2 / (4 * k))); };
 
   // ends a and c, lengths known: the middle joint at angle g round the line between them, from direction r0
   function circle(a, c, L1, L2, lim) {
@@ -223,14 +242,16 @@ export function createJoints(rest) {
     return [at[0], Math.max(Math.min(y, top), Math.min(floor, top)), at[2]];
   }
   function solve(goal, dt = 0) {
-    const b = goal.balance; if (!b) { shift = [0, 0, 0]; lift = 0; return body(goal, dt); }
+    const b = goal.balance, soon = 1 - Math.exp(-dt * 14 * (1 + (b?.quick || 0))); if (!b) { shift = [0, 0, 0]; lift = 0; return body(goal, dt); }
     const moved = () => ({ ...goal, pelvis: { ...goal.pelvis, p: within(V.add(V.add(goal.pelvis.p, shift), [0, lift, 0]), goal) } }), up = V.unit(b.up || [0, 1, 0]);
     if (!(dt > 0)) shift = [0, 0, 0], lift = 0;
     for (let i = dt > 0 ? 1 : 8; i > 0; i--) {
       body(moved(), i > 1 ? 0 : dt);
-      let d = V.sub(b.over, mass()); d = V.mul(V.sub(d, V.mul(up, V.dot(d, up))), (b.share ?? 1) * (dt > 0 ? 1 - Math.exp(-dt * 14) : 1)); // only across, never up or down
+      let d = V.sub(b.over, mass()); d = V.mul(V.sub(d, V.mul(up, V.dot(d, up))), (b.share ?? 1) * (dt > 0 ? soon : 1)); // only across, never up or down
+      if (b.set) d = V.mix(d, V.mul(shift, -(dt > 0 ? soon : 1)), b.set);
+      if (b.side !== undefined) for (const i of [1, 2]) d[i] = b.side * d[i] - (1 - b.side) * shift[i] * (dt > 0 ? 1 - Math.exp(-dt * 14) : 1);
       shift = V.add(shift, d); const l = V.len(shift); if (l > 0.3) shift = V.mul(shift, 0.3 / l);
-      if (goal.boots) { const over = Math.max(0, ...chain.legs.map((g, i) => g.ankle.bend / D - goal.boots[i])); lift = clamp(lift + (over - 40 * lift) / 200 * (dt > 0 ? 1 - Math.exp(-dt * 14) : 0.8), 0, 0.16); }
+      if (goal.boots) { const over = Math.max(0, ...chain.legs.map((g, i) => g.ankle.bend / D - goal.boots[i])); lift = clamp(lift + (over - 40 * lift) / 200 * (1 + 4 * (b.quick || 0)) * (dt > 0 ? 1 - Math.exp(-dt * 14) : 0.8), 0, 0.16); }
     }
     if (!(dt > 0)) body(moved(), 0);
   }
@@ -262,8 +283,8 @@ export function createJoints(rest) {
 
     // ---------- legs ----------
     for (let i = 0; i < 2; i++) {
-      const k = SIDES[i], o = out[i], R = LEG[i], want = goal.feet[i], fq = want.q || Q.id(), inH = Q.inv(hips);
-      const h = V.add(goal.pelvis.p, Q.rot(hips, off('pelvis', 'thigh' + k))), C = circle(h, want.p, R.L1, R.L2, LIMITS.knee);
+      const k = SIDES[i], o = out[i], R = LEG[i], want = goal.feet[i], shell = goal.shell, inH = Q.inv(hips);
+      const h = V.add(goal.pelvis.p, Q.rot(hips, off('pelvis', 'thigh' + k))); let fq = want.q || Q.id(), C = circle(h, want.p, R.L1, R.L2, LIMITS.knee), by = 0;
       const wish = V.unit(want.knee || Q.rot(fq, [1, 0, 0.22 * o]));
       const parts = (dir) => {
         const n = C.mid(dir), t = V.unit(V.sub(n, h)), s = V.unit(V.sub(C.end, n)), hinge = V.unit(V.cross(t, s));
@@ -274,12 +295,17 @@ export function createJoints(rest) {
         const rel = Q.mul(Q.inv(fq), a.sq), tw = Q.about(rel, R.s), r = Q.mul(rel, Q.axis(R.s, -tw));
         return { turn: tw * o, bend: Q.about(r, [0, 0, -1]), roll: Q.about(r, [1, 0, 0]) * o };
       };
-      const cost = (dir) => {
-        const a = parts(dir), t = Q.rot(inH, a.t), an = ankle(a);
-        return price(Math.asin(clamp(t[2] * o, -1, 1)), LIMITS.hipOut) + price(Math.atan2(t[0], -t[1]), LIMITS.hipBend) + price(a.own, LIMITS.hipTurn)
-          + price(an.turn, LIMITS.ankleTurn) + 0.7 * price(an.roll, LIMITS.ankleRoll) + 0.9 * (1 - V.dot(dir, wish));
+      // a ski boot: what the shin leans out of it sideways, past a few degrees, the ski takes up (upright: the shin square to the sole)
+      const upright = Math.atan2(R.s[2], -R.s[1]), aside = (dir) => ankle(parts(dir)).roll * o - upright, stiff = (dir) => {
+        for (let n = 0; n < 3; n++) { const all = aside(dir) + by, most = shell.side * D; by = all - most * Math.tanh(all / most); const f = shell.foot(i, by); fq = f.q; C = circle(h, f.p, R.L1, R.L2, LIMITS.knee); }
       };
-      const dir = cheapest(C, cost, was.leg[i], dt, 9, swing.leg[i]), a = parts(dir), an = ankle(a); was.leg[i] = dir;
+      if (shell && was.leg[i]) stiff(was.leg[i]);
+      const cost = (dir) => {
+        const a = parts(dir), t = Q.rot(inH, a.t), an = ankle(a); if (shell) an.roll += by * o;
+        return price(Math.asin(clamp(t[2] * o, -1, 1)), LIMITS.hipOut) + price(Math.atan2(t[0], -t[1]), LIMITS.hipBend) + price(a.own, LIMITS.hipTurn)
+          + price(an.turn, shell ? shell.turn : LIMITS.ankleTurn) + 0.7 * price(an.roll, LIMITS.ankleRoll) + 0.9 * (want.sure ?? 1) * (1 - V.dot(dir, wish));
+      };
+      const dir = cheapest(C, cost, was.leg[i], dt, 9, swing.leg[i]); if (shell) stiff(dir); const a = parts(dir), an = ankle(a); was.leg[i] = dir;
       put('thigh' + k, a.swing, h); put('thighTwist' + k, Q.mix(a.swing, a.tq, 0.6), V.mix(h, a.n, 0.5));
       put('knee' + k, Q.mix(a.tq, a.sq, 0.5), a.n); put('shin' + k, a.sq, a.n);
       put('shinTwist' + k, Q.mul(a.sq, Q.axis(R.s, -an.turn * o * 0.5)), V.mix(a.n, C.end, 0.5)); put('foot' + k, fq, C.end); hang('toe' + k, fq);
@@ -294,14 +320,14 @@ export function createJoints(rest) {
       const sh = goal.shrug?.[i] || {}, home = V.add(placeOf('chest2'), Q.rot(chest, off('chest2', 'upper' + k)));
       const asked = own ? V.add(home, Q.rot(chest, [want.p[0], want.p[1], want.p[2] * o])) : want.p, push = V.sub(offLegs(outside(asked, chest), home), asked);
       was.push[i] = was.push[i] && own ? V.mix(push, was.push[i], Math.exp(-13 * dt)) : push; // it slides over a knee, it doesn't hop
-      const near = offSnow(V.add(asked, was.push[i]), goal.snow), held = V.len(V.sub(near, asked)), from = V.add(home, was.shift[i] || [0, 0, 0]), far = own && goal.snow?.slide ? slide(near, from, V.len(V.sub(asked, home)) + 0.13 * Math.tanh(held / 0.05), goal.snow.n, goal.snow.slide[i], 0.97 * goal.snow.deep[i] ** 6 * Math.tanh(held / 0.05)) : null; was.slid[i] = far && was.slid[i] ? V.mix(far, was.slid[i], Math.exp(-(9 + 24 * goal.snow.deep[i] ** 6) * dt)) : far; // (deep in a turn at once: the ground can come up at him in a tenth of a second)
-      const wp = far ? V.add(near, was.slid[i]) : near, to = V.mul(Q.rot(inC, V.sub(wp, home)), 1 / (R.L1 + R.L2));
+      const near = want.down > 0 ? toSnow(offSnow(V.add(asked, was.push[i]), { ...goal.snow, over: goal.snow.over * (1 - want.down) + WRIST * want.down, soft: 0.13 - 0.10 * want.down }), home, goal.snow, want.down, R) : offSnow(V.add(asked, was.push[i]), goal.snow), held = V.len(V.sub(near, asked)), from = V.add(home, was.shift[i] || [0, 0, 0]), far = own && goal.snow?.slide ? V.mul(slide(near, from, V.len(V.sub(asked, home)) + 0.13 * Math.tanh(held / 0.05), goal.snow.n, goal.snow.slide[i], 0.97 * goal.snow.deep[i] ** 6 * Math.tanh(held / 0.05)), goal.snow.slides ?? 1) : null; was.slid[i] = far && was.slid[i] ? V.mix(far, was.slid[i], Math.exp(-(9 + 24 * goal.snow.deep[i] ** 6) * dt)) : far; // (deep in a turn at once: the ground can come up at him in a tenth of a second)
+      const hold = want.hold?.much > 0 ? want.hold : null, loose = far ? V.add(near, was.slid[i]) : near, wp = hold ? round(V.mix(loose, hold.p, hold.much), hold, from, R) : loose, to = V.mul(Q.rot(inC, V.sub(wp, home)), 1 / (R.L1 + R.L2));
       const lift = clamp(0.42 * Math.max(0, to[1] + 0.35) + (sh.up || 0), -0.12, 0.62), fwd = clamp(0.30 * (to[0] - 0.2) + 0.22 * Math.max(0, -to[2] * o) + (sh.fwd || 0), -0.35, 0.5);
       const cq = Q.mul(chest, Q.mul(Q.axis([1, 0, 0], lift * -o), Q.axis([0, 1, 0], fwd * o)));
       hang('clav' + k, cq);
       const s = V.add(placeOf('clav' + k), Q.rot(cq, off('clav' + k, 'upper' + k)));
       was.shift[i] = V.sub(s, home); // (the shoulder goes some way with the hand: the arm is measured from there)
-      const C = circle(s, own && goal.snow?.slide ? soft(wp, s, R) : wp, R.L1, R.L2, LIMITS.elbow), ribs = placeOf('chest1'), up = Q.rot(chest, [0, 1, 0]);
+      const easy = own && goal.snow?.slide ? V.mix(wp, soft(wp, s, R), goal.snow.slides ?? 1) : wp, C = circle(s, hold ? V.mix(easy, wp, hold.much) : easy, R.L1, R.L2, LIMITS.elbow), ribs = placeOf('chest1'), up = Q.rot(chest, [0, 1, 0]);
       const wish = want.elbow ? V.unit(want.elbow) : null, down = V.unit(V.add(Q.rot(chest, R.pole), [0, -0.3, 0]));
       const parts = (dir) => {
         const e = C.mid(dir), t = V.unit(V.sub(e, s)), f = V.unit(V.sub(C.end, e)), hinge = V.unit(V.cross(t, f));
@@ -309,15 +335,16 @@ export function createJoints(rest) {
         const swing = Q.mul(chest, Q.between(R.t, Q.rot(inC, t))); // pointed there with no turn of its own
         return { e, t, f, uq, fq, swing, own: Q.about(Q.mul(Q.inv(swing), uq), R.t) * o };
       };
+      const gripped = hold && aimed(hold, i, null), against = (a, hq) => { const rel = Q.mul(Q.inv(a.fq), hq), h = HAND[i], roll = Q.about(rel, R.s), w = Q.mul(Q.axis(R.s, -roll), rel); return { roll, bend: Q.about(w, h.side), side: Q.about(w, h.back) * o, h }; };
       const free = want.wrist, h0 = HAND[i];
-      const wrist = free ? (a) => { let r = (free.roll || 0) * o;
+      const hung = free ? (a) => { let r = (free.roll || 0) * o;
         if (free.palm) { // the forearm turned till the palm looks there, as far as one turns with ease
           const x = Q.rot(a.fq, R.s), p = V.mul(Q.rot(a.fq, h0.back), -1), t = V.sub(free.palm, V.mul(x, V.dot(free.palm, x))), far = V.len(t), q = V.sub(p, V.mul(x, V.dot(p, x))), g = Math.atan2(V.dot(V.cross(q, t), x), V.dot(q, t)), sure = clamp((far - 0.15) / 0.5, 0, 1) * clamp((Math.PI - Math.abs(g)) / 0.7, 0, 1);
           r += (1.2 * Math.tanh(g / 1.2) - r) * sure * (free.much ?? 1); }
         return { roll: r, bend: free.bend || 0, side: free.side || 0, h: h0 }; } : (a) => { // the hand against the forearm: turned about it, bent at the wrist, tipped to a side
-        const rel = Q.mul(Q.inv(a.fq), hq0), h = HAND[i], roll = Q.about(rel, R.s), w = Q.mul(Q.axis(R.s, -roll), rel);
-        return { roll, bend: Q.about(w, h.side), side: Q.about(w, h.back) * o, h };
+        return against(a, hq0);
       };
+      const wrist = hold ? (a) => { const x = hung(a), y = against(a, gripped), k = hold.much; return { roll: x.roll + (y.roll - x.roll) * k, bend: x.bend + (y.bend - x.bend) * k, side: x.side + (y.side - x.side) * k, h: h0 }; } : hung;
       const cost = (dir) => {
         const a = parts(dir), w = wrist(a), side = Q.rot(inC, a.t);
         // (a hand turned as no wrist could: given up below, so not worth an elbow in the ribs)
@@ -325,22 +352,22 @@ export function createJoints(rest) {
         c += price(Math.asin(clamp(side[2] * o, -1, 1)), [-42, 100]) * 0.8;               // the upper arm across the chest
         c += Math.max(0, -side[0] - 0.55) * 4;                                               // or straight back
         const d = V.sub(a.e, ribs), h = clamp(V.dot(d, up), -0.2, 0.2), r = V.len(V.sub(d, V.mul(up, h))); c += Math.max(0, 0.22 - r) * 60; // the elbow in the ribs
-        c += (wish ? 0.55 * (1 - V.dot(dir, wish)) : 0) + 0.22 * (1 - V.dot(dir, down));   // asked for, and hanging as arms do
+        c += (wish ? 0.55 * (want.sure ?? 1) * (1 - V.dot(dir, wish)) : 0) + 0.22 * (1 - V.dot(dir, down));   // asked for, and hanging as arms do
         return c;
       };
       const dir = cheapest(C, cost, was.arm[i], dt, 11, swing.arm[i]), a = parts(dir); was.arm[i] = dir;
       put('upper' + k, a.swing, s); put('upTwist' + k, Q.mix(a.swing, a.uq, 0.6), V.mix(s, a.e, 0.5));
       put('elbow' + k, Q.mix(a.uq, a.fq, 0.5), a.e); put('fore' + k, a.fq, a.e);
       const w = wrist(a), roll = ease(w.roll * o, LIMITS.forearmTurn) * o, ws = ease(w.side, LIMITS.wristSide) * o;
-      const wb = ease(goal.snow?.hand ? skim(w.bend, goal.snow, C.end, a.f, Q.mul(Q.mul(a.fq, Q.axis(R.s, roll)), Q.axis(w.h.back, ws)), w.h) : w.bend, LIMITS.wristBend);
-      const rolled = Q.mul(a.fq, Q.axis(R.s, roll)), bent = Q.mul(rolled, Q.mul(Q.axis(w.h.back, ws), Q.axis(w.h.side, wb))), hq = goal.snow?.hand ? aside(bent, goal.snow.hand, C.end, a.f, w.h) : bent;
+      const over = goal.snow?.hand ? skim(w.bend, goal.snow, C.end, a.f, Q.mul(Q.mul(a.fq, Q.axis(R.s, roll)), Q.axis(w.h.back, ws)), w.h) : w.bend, wb = ease(hold ? over + (w.bend - over) * hold.much : over, LIMITS.wristBend); // (what has hold of something doesn't mind the snow, nor his legs)
+      const rolled = Q.mul(a.fq, Q.axis(R.s, roll)), bent = Q.mul(rolled, Q.mul(Q.axis(w.h.back, ws), Q.axis(w.h.side, wb))), beside = goal.snow?.hand ? aside(bent, goal.snow.hand, C.end, a.f, w.h) : bent, hq = hold ? Q.mix(beside, bent, hold.much) : beside;
       put('foreTwist' + k, Q.mul(a.fq, Q.axis(R.s, roll * 0.6)), V.mix(a.e, C.end, 0.55)); put('hand' + k, hq, C.end);
       chain.arms[i] = { bend: C.bend, short: C.short, own: a.own, roll: roll * o, wristBend: wb, wristSide: ws * o, elbow: a.e, shoulder: s, hand: C.end };
       const F = goal.fingers?.[i] || {}, curl = F.curl || [0, 0, 0, 0, 0], open = F.spread || 0;
       FINGER.forEach((f, j) => {
-        const c = clamp(curl[j], -0.45, 1.1), full = f === 'thumb' ? [0.35, 0.55, 0.7] : [1.15, 1.45, 0.95]; let fq = hq;
+        const c = curl[j], full = f === 'thumb' ? [0.35, 0.55, 0.7] : [1.15, 1.45, 0.95]; let fq = hq;
         if (f !== 'thumb') fq = Q.mul(fq, Q.axis(w.h.back, open * 0.16 * (2.2 - j) * o));
-        for (let n = 0; n < 3; n++) { fq = Q.mul(fq, Q.axis(w.h.hinge[j], c * full[n])); hang(f + n + k, fq); }
+        for (let n = 0; n < 3; n++) { fq = Q.mul(fq, Q.axis(w.h.hinge[j], clamp(c.length ? c[n] : c, -0.45, 1.1) * full[n])); hang(f + n + k, fq); }
       });
     }
 

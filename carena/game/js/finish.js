@@ -7,11 +7,12 @@
 // blending, 4 samples a pixel at edges (three treats a target marked isXRRenderTarget as a screen: tone mapping and
 // output colours apply, so the shaders compiled for the canvas are the ones used here too).
 //
-// createFinish(renderer, { smear }) -> {
+// createFinish(renderer, { smear, rush }) -> {
 //   smear (s, default 0: none): what passes close by is drawn out along its way across the picture, as a shutter open
 //   that long would: near things much, far ones not at all, turning the view never, the middle never, nor the rider
 //   (`still`: where they are in the world, set before each picture), nor what moves by itself and says so: it leaves 0 in
 //   the picture's alpha (birds that fly along with you: wildlife-draw.js)
+//   rush: over 75 km/h it is drawn out longer, and nearer the middle (FILM.rush)
 //   render(scene, camera, dt, sun)  draw the scene, finished, on the canvas (its size follows the canvas); sun: 1 clear .. 0 cloud
 //   plain(scene, camera)       the same without any finish: the picture as it is (the map)
 //   film                       its settings, live (FILM below)
@@ -28,6 +29,8 @@ const FILM = {
   shadowTint: [-0.004, 0.003, 0.014], lightTint: [0.008, 0.002, -0.008],
   grain: 0.016,
   calm: [0.26, 0.62],  // (only with a smear) how far from the middle it begins and is whole, in heights of the picture
+  longest: 0.11, taps: 6, // the longest it draws anything out, in heights of the picture; from how many looks at it
+  rush: { from: 21, full: 35, shutter: 1.8, longest: 0.2, calm: [0.17, 0.46], taps: 10 }, // (`rush`) and on, for who goes faster: m/s from, till; the shutter open so many times as long, and so on
   // the eye: brightness of a usual view down a run, how far it goes after others (0 not at all .. 1 all the way),
   // its limits, and how long it takes (s)
   usual: 0.62, follow: 0.3, least: 0.9, most: 1.18, slow: 1.1,
@@ -93,6 +96,8 @@ uniform sampler2D tDepth;
 uniform vec3 uMove;   // how far the camera goes while the shutter is open, in its own axes (m)
 uniform vec4 uLens;   // half the picture's width and height at 1 m, near, far
 uniform vec3 uStill;  // the rider: where in the picture, and how far round them nothing smears (in heights of it)
+uniform float uOwn;   // m: nothing nearer than this smears (through the rider's eyes: their own hands and skis; 0: all of it does)
+uniform float uLongest; // nothing is drawn out further than this, in heights of the picture
 uniform vec2 uCalm;   // from the middle, in heights of the picture: up to here nothing, from there on all of it
 float away(vec2 uv) { float d = texture2D(tDepth, uv).r; return uLens.z * uLens.w / (uLens.w - d * (uLens.w - uLens.z)); }
 vec3 smeared() {
@@ -103,14 +108,15 @@ vec3 smeared() {
   some *= own.a;
   if (some <= 0.0 || dot(uMove, uMove) < 1e-6) return here;
   float z = min(away(vUv), away(vUv + 0.014 * normalize(from))); // (the edge of a near thing smears with it)
+  if (uOwn > 0.0) some *= smoothstep(uOwn, uOwn * 1.3, z);
   vec3 p = vec3((vUv * 2.0 - 1.0) * uLens.xy * z, -z) + uMove;              // where it was when the shutter opened
   vec2 way = (p.xy / (uLens.xy * max(0.3, -p.z)) * 0.5 + 0.5 - vUv) * some;
   float l = length(way * vec2(uLens.x / uLens.y, 1.0));
   if (l < 0.0015) return here;
-  way *= min(1.0, 0.11 / l);
+  way *= min(1.0, uLongest / l);
   float t = hash(gl_FragCoord.xy + uSeed + 13.1);
   vec4 sum = vec4(0.0); // (of what moves by itself nothing is spread)
-  for (int i = 0; i < 6; i++) { vec4 c = texture2D(tPicture, clamp(vUv + way * ((float(i) + t) / 6.0 - 0.35), vec2(0.001), vec2(0.999))); sum += vec4(c.rgb * c.a, c.a); }
+  for (int i = 0; i < SMEAR; i++) { vec4 c = texture2D(tPicture, clamp(vUv + way * ((float(i) + t) / float(SMEAR) - 0.35), vec2(0.001), vec2(0.999))); sum += vec4(c.rgb * c.a, c.a); }
   return sum.a > 0.01 ? sum.rgb / sum.a : here;
 }
 #endif
@@ -129,7 +135,7 @@ void main() {
   gl_FragColor = vec4(c + n * uGrain * (0.35 + 2.6 * l * (1.0 - l)), 1.0);
 }`;
 
-export function createFinish(renderer, { smear = 0 } = {}) {
+export function createFinish(renderer, { smear = 0, rush = false } = {}) {
   const picture = new THREE.WebGLRenderTarget(4, 4, {
     samples: 4, depthBuffer: true, stencilBuffer: true, resolveDepthBuffer: false, resolveStencilBuffer: false, // (the trench's stencil)
     colorSpace: THREE.SRGBColorSpace, internalFormat: 'RGBA8', // finished colours, stored as they are
@@ -165,9 +171,9 @@ export function createFinish(renderer, { smear = 0 } = {}) {
     tEye: { value: null }, tPicture: { value: picture.texture }, tGlow: { value: up[0].texture },
     uGlow: { value: 0 }, uPivot: { value: 0 }, uColour: { value: 1 }, uGrain: { value: 0 }, uSeed: { value: 0 }, uContrast: { value: new THREE.Vector2() },
     uShadowTint: { value: new THREE.Vector3() }, uLightTint: { value: new THREE.Vector3() },
-    ...(smear ? { tDepth: { value: picture.depthTexture }, uMove: { value: new THREE.Vector3() }, uLens: { value: new THREE.Vector4() }, uStill: { value: new THREE.Vector3() }, uCalm: { value: new THREE.Vector2(...FILM.calm) } } : {}),
+    ...(smear ? { tDepth: { value: picture.depthTexture }, uMove: { value: new THREE.Vector3() }, uLens: { value: new THREE.Vector4() }, uStill: { value: new THREE.Vector3() }, uOwn: { value: 0 }, uLongest: { value: FILM.longest }, uCalm: { value: new THREE.Vector2(...FILM.calm) } } : {}),
   });
-  if (smear) film.defines = { SMEAR: 1 };
+  if (smear) film.defines = { SMEAR: rush ? FILM.rush.taps : FILM.taps };
 
   const size = new THREE.Vector2();
   function fit() {
@@ -203,9 +209,10 @@ export function createFinish(renderer, { smear = 0 } = {}) {
     p.sub(at);
     if (!placed || !(dt > 0) || p.length() > 90 * Math.max(dt, 1 / 60)) goes.set(0, 0, 0); else goes.lerp(p.divideScalar(dt), 1 - Math.exp(-14 * dt));
     at.set(here.x, here.y, here.z); placed = true;
-    const u = film.uniforms, e = camera.projectionMatrix.elements;
+    const u = film.uniforms, e = camera.projectionMatrix.elements, { lerp } = THREE.MathUtils, r = rush ? THREE.MathUtils.smoothstep(goes.length(), FILM.rush.from, FILM.rush.full) : 0;
     // (slow, there is nothing to smear: it comes in from 25 to 60 km/h)
-    u.uMove.value.copy(goes).applyMatrix3(toView.setFromMatrix4(camera.matrixWorldInverse)).multiplyScalar(smear * THREE.MathUtils.smoothstep(goes.length(), 7, 17));
+    u.uMove.value.copy(goes).applyMatrix3(toView.setFromMatrix4(camera.matrixWorldInverse)).multiplyScalar(smear * THREE.MathUtils.smoothstep(goes.length(), 7, 17) * (1 + (FILM.rush.shutter - 1) * r));
+    u.uLongest.value = lerp(FILM.longest, FILM.rush.longest, r); u.uCalm.value.set(lerp(FILM.calm[0], FILM.rush.calm[0], r), lerp(FILM.calm[1], FILM.rush.calm[1], r));
     u.uLens.value.set(1 / e[0], 1 / e[5], camera.near, camera.far);
     step.copy(still).applyMatrix4(camera.matrixWorldInverse);
     if (still.lengthSq() && step.z < -0.5) u.uStill.value.set(0.5 - step.x * e[0] / step.z / 2, 0.5 - step.y * e[5] / step.z / 2, -1.3 * e[5] / step.z / 2); else u.uStill.value.set(0, 0, 0);
@@ -230,5 +237,5 @@ export function createFinish(renderer, { smear = 0 } = {}) {
     if (!was.equals(camera.matrixWorld)) { was.copy(camera.matrixWorld); u.uSeed.value = (u.uSeed.value + 37.17) % 971; }
     run(film, null);
   }
-  return { render, plain, still, picture, film: FILM, get eye() { return eye; } };
+  return { render, plain, still, own(m) { if (smear) film.uniforms.uOwn.value = m; }, picture, film: FILM, get eye() { return eye; } };
 }

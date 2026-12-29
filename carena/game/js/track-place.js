@@ -1,5 +1,5 @@
 // What the board leaves in the snow: one track point every SPACING metres, and how much snow
-// it sprays. Pure JS (imports only skier-pose.js and dig-place.js, also pure, for where the skis are): runs in Node tests.
+// it sprays. Pure JS (imports only skier-pose.js, dig-place.js and nose-turn.js, also pure, for where the skis and the board are): runs in Node tests.
 // Resort-agnostic.
 //
 // createTrackLogic({ pisteAt, softAt, spacing, skis, ski }) -> { step(state, dt) -> { point, spray }, reset() }
@@ -26,6 +26,7 @@
 
 import { skiOnSnow } from './skier-pose.js';
 import { createTrail } from './dig-place.js';
+import { touching } from './nose-turn.js';
 
 const DEG = Math.PI / 180;
 const BOARD = { length: 1.56, halfWidth: 0.13 };
@@ -65,7 +66,7 @@ export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0
     const skidSpray = skid * smoothstep(2, 8, vh) * (90 + 60 * powder) * (1 + deep);
     const spray = { carve: carveSpray, skid: skidSpray };
 
-    const t = trail?.at(s, { x: v.x / vh, z: v.z / vh }, skid), at = { x: p.x + (t?.x ?? 0), z: p.z + (t?.z ?? 0) };
+    const t = trail?.at(s, { x: v.x / vh, z: v.z / vh }, skid), press = touching(s, skis), own = 1 - (press?.on ?? 0), at = { x: p.x + (t?.x ?? 0) * own, z: p.z + (t?.z ?? 0) * own }; // (press: on its nose or tail: there, not under his feet)
     if (t?.held) { gap = true; return { point: null, spray }; } // back over his own line: a new one begins at the other end
     if (last && Math.hypot(at.x - last.x, at.z - last.z) < spacing) return { point: null, spray };
 
@@ -81,7 +82,7 @@ export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0
     let carveW = 0.07 + 0.05 * smoothstep(20 * DEG, 50 * DEG, edge); // the cut plus the snow it pushes aside
     // skis: the two lines run where the skis do (they stood a fixed 34 cm apart: inside the skis in a carve,
     // outside them riding flat); the strip holds both, and a snowplough's tails apart
-    const apart = skis ? apartAt(s.edgeAngle || 0, s.plough || 0) : 0;
+    const apart = skis ? apartAt(s.edgeAngle || 0, s.plough || 0) * (press ? 1 - press.on * press.round : 1) : 0;
     if (skis) carveW = 2 * apart + SKIS.line + (carveW - 0.07) + 0.25 * (s.plough || 0);
     let width = carveW + (sweep - carveW) * skid;
     width *= 1 + 0.6 * powder;                                       // soft snow: a wider trough
@@ -95,7 +96,7 @@ export function createTrackLogic({ pisteAt = () => 1, softAt = null, spacing = 0
     wPrev = width; kPrev = skidS;
     const n = s.normal || { x: 0, y: 1, z: 0 };
     const point = {
-      x: at.x + rx * off, y: p.y, z: at.z + rz * off,
+      x: at.x + rx * off + (press?.x ?? 0), y: p.y, z: at.z + rz * off + (press?.z ?? 0),
       nx: n.x, ny: n.y, nz: n.z, sx, sz, width, skid: skidS, powder, gap,
       ...(skis ? { apart } : null),
       // your call: half, then a third less. Skis: two grooves, not one hollow, unless knee-deep (both skis sink in one trench)

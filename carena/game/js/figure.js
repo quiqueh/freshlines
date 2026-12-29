@@ -32,7 +32,28 @@ async function loadClothes() {
   const parts = read(gltf);
   // (in the file the directions' changes are halved: a direction can turn right round)
   for (const g of [parts.jacket, parts.trousers]) g.morphAttributes.normal = g.morphAttributes.normal.map((a) => { const b = new Float32Array(a.count * 3); for (let i = 0; i < a.count; i++) for (let j = 0; j < 3; j++) b[i * 3 + j] = 2 * a.getComponent(i, j); return new THREE.BufferAttribute(b, 3); });
-  return { ...parts, map, normalMap, fits: gltf.userData.fits };
+  // clothes with a cloth's own surface (paint.py with creases): the painted sheet is `wide` metres; its threads come from a small square laid over and over
+  const wide = gltf.userData.wide, weave = wide ? await paint.loadAsync(PAINT('weave')) : null;
+  if (weave) { weave.wrapS = weave.wrapT = THREE.RepeatWrapping; weave.anisotropy = 4; }
+  return { ...parts, map, normalMap, fits: gltf.userData.fits, weave, wide };
+}
+const THREADS = 0.051; // m, what the square of threads covers
+/** cloth: its threads, hollows that lie darker (the normal map's blue), fibres that catch the light where it turns away, and no shine */
+function clothSurface(material, { weave, wide }) {
+  material.roughness = 0.95; material.envMapIntensity = 0.55;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWeave = { value: weave }; shader.uniforms.uThreads = { value: wide / THREADS };
+    const put = (from, to) => { if (!shader.fragmentShader.includes(from)) throw new Error(`figure.js: three changed: ${from}`); shader.fragmentShader = shader.fragmentShader.replace(from, to); };
+    put('#include <common>', '#include <common>\nuniform sampler2D uWeave; uniform float uThreads; float clothOpen = 1.0; vec3 clothThread = vec3( 0.5 );');
+    put('#include <map_fragment>', '#include <map_fragment>\nclothOpen = texture2D( normalMap, vNormalMapUv ).b; clothThread = texture2D( uWeave, vMapUv * uThreads ).rgb;\ndiffuseColor.rgb *= mix( 0.80, 1.18, clothThread.b ) * mix( 0.72, 1.0, clothOpen );');
+    put('#include <normal_fragment_maps>', `vec3 clothN = vec3( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0, 0.0 );
+clothN.z = sqrt( max( 1.0 - dot( clothN.xy, clothN.xy ), 0.05 ) ); clothN.xy += ( clothThread.xy * 2.0 - 1.0 ) * 0.5;
+normal = normalize( tbn * clothN );`);
+    put('#include <aomap_fragment>', `float clothEdge = 1.0 - saturate( dot( normal, geometryViewDir ) ); clothEdge *= clothEdge * clothEdge;
+reflectedLight.directDiffuse *= 1.0 + 0.9 * clothEdge; reflectedLight.indirectDiffuse *= ( 1.0 + 0.7 * clothEdge ) * mix( 0.8, 1.0, clothOpen );
+#include <aomap_fragment>`);
+  };
+  material.customProgramCacheKey = () => 'cloth-surface-v1';
 }
 export async function loadFigure(outfit, look, onProgress, { clothes = false } = {}) {
   file ||= new GLTFLoader().loadAsync(FILE, onProgress && ((e) => { if (e.lengthComputable && e.total) onProgress(Math.min(0.99, e.loaded / e.total)); }));
@@ -40,7 +61,7 @@ export async function loadFigure(outfit, look, onProgress, { clothes = false } =
   onProgress?.(1);
   const src = read(gltf), skeleton = src.skeleton, wear = { ...OUTFITS[outfit] };
   const sewn = clothes && outfit === 'board' ? await loadClothes() : null;
-  if (sewn) { src.boots = sewn.boots; for (const n of ['jacket', 'hood', 'trousers']) delete wear[n]; }
+  if (sewn) { src.boots = sewn.boots; src.gloves = sewn.gloves ?? src.gloves; for (const n of ['jacket', 'hood', 'trousers']) delete wear[n]; }
   // the skeleton as it stands: where each joint is, from the file's own numbers
   const rest = {}, m = new THREE.Matrix4(), v = new THREE.Vector3();
   skeleton.bones.forEach((b, i) => { m.copy(skeleton.boneInverses[i]).invert(); v.setFromMatrixPosition(m); rest[b.name] = { parent: b.parent?.isBone ? b.parent.name : null, at: [v.x, v.y, v.z] }; });
@@ -75,7 +96,7 @@ export async function loadFigure(outfit, look, onProgress, { clothes = false } =
   // the sewn clothes: a mesh each, the gliding fit its shape, the others how it changes
   const worn = {}, fits = sewn && createFits(sewn.fits, joints.names);
   if (sewn) {
-    const cloth = new THREE.MeshStandardMaterial({ map: sewn.map, normalMap: sewn.normalMap, roughness: 0.74, envMapIntensity: 0.7, side: THREE.DoubleSide }), legs = cloth.clone(); legs.side = THREE.FrontSide; for (const x of [cloth, legs]) look?.applyAtmosphere?.(x); // (nobody sees inside the trousers)
+    const cloth = new THREE.MeshStandardMaterial({ map: sewn.map, normalMap: sewn.normalMap, roughness: 0.74, envMapIntensity: 0.7, side: THREE.DoubleSide }), legs = cloth.clone(); legs.side = THREE.FrontSide; for (const x of [cloth, legs]) { if (sewn.weave) clothSurface(x, sewn); look?.applyAtmosphere?.(x); } // (nobody sees inside the trousers)
     for (const n of ['jacket', 'trousers']) { const mesh = worn[n] = new THREE.SkinnedMesh(sewn[n], n === 'jacket' ? cloth : legs); mesh.bind(sk, new THREE.Matrix4()); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; body.add(mesh); }
   }
   function apply(goal, dt = 0) {

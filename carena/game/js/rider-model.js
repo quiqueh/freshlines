@@ -243,7 +243,7 @@ export function createRiderModel(look, { set = 0 } = {}) { // set: m the binding
   const deck = new THREE.Group();
   root.add(deck);
   const board = new THREE.Mesh(boardGeometry(), [M.top, M.base]);
-  board.position.y = BOARD.thick;
+  board.name = 'board'; board.position.y = BOARD.thick;
   board.castShadow = board.receiveShadow = true;
   deck.add(board);
 

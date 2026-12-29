@@ -255,5 +255,5 @@ export function createSpray({ terrain, look, softAt = null }) {
     age.fill(1e9); iLook.array.fill(0); iLook.needsUpdate = true; owed = [0, 0, 0]; light.reset();
   }
 
-  return { object3d: mesh, update, reset, stats: () => counts, get snowSunVisibility() { return light.snowSunVisibility; } };
+  return { object3d: mesh, update, relight: (s) => light.now(s.position), reset, stats: () => counts, get snowSunVisibility() { return light.snowSunVisibility; } };
 }

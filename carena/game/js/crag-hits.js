@@ -5,9 +5,10 @@
 //   check  once per physics step, as obstacles.js: knock: run into hard enough to be knocked down (the game puts the
 //          rider down in front of it: board.js knockDown); block: touched softly, or sliding into it after a fall, or just
 //          up again beside it: the game puts them on `spot` and turns their speed along it (board.js block)
-//   at     the block a point is in, or null
+//   at     the block a point is in, or null;  around(x, z) -> the blocks within a body's reach of there (fall-body.js)
 //   wayOut -> { x, z, heading }: from beside one, the nearest free spot with an open way (nothing in it for OPEN m) near
-//          `heading` (rad). ground(x, z): the snow's height
+//          `heading` (rad). ground(x, z): the snow's height; also(x, z): something else in the way there (trees); room: m free round
+//          him if he stays where he is
 import { makeCrag } from './crag-shapes.js';
 
 export const KNOCK = 6 / 3.6;    // m/s into it: faster than this is a fall (obstacles.js: the same as Freshlines' Real)
@@ -39,17 +40,18 @@ export function createCragHits(rocks) {
     return best && { ...best, deep: deep + HALF };
   }
   let spent = null;
+  const around = (x, z, far = 2.5) => { const all = new Set(); for (const dx of [-far, 0, far]) for (const dz of [-far, 0, far]) for (const c of near(x + dx, z + dz)) if (Math.hypot(x - c.rock.x, z - c.rock.z) < c.reach + far) all.add(c); return [...all]; };
   const at = (x, y, z) => near(x, z).find((c) => c.inside(x, y, z) > 0)?.rock ?? null;
   return {
-    at,
-    wayOut(x, z, ground, heading) {
-      const in_ = (px, pz) => { const y = ground(px, pz); return at(px, y + BODY[0], pz) || at(px, y + BODY[1], pz); };
+    at, around,
+    wayOut(x, z, ground, heading, also = null, room = 0) {
+      const in_ = (px, pz) => { if (also?.(px, pz)) return true; const y = ground(px, pz); return at(px, y + BODY[0], pz) || at(px, y + BODY[1], pz); };
       const h0 = ground(x, z);
       let best = null, cost = Infinity;
       for (let r = 0; r <= (best ? 9 : FARTHER); r += 1.5) for (let i = 0; i < (r ? 16 : 1); i++) { // (shut in among blocks: further away)
         const px = x + r * Math.cos(i * Math.PI / 8), pz = z + r * Math.sin(i * Math.PI / 8);
         const up = ground(px, pz) - h0, dear = r + 2 * Math.max(0, up); // (rather down than up)
-        if (dear >= cost || Math.abs(up) > 1 + 0.7 * r || (r && [0, 1, 2, 3, 4, 5].some((k) => in_(px + Math.cos(k * Math.PI / 3), pz + Math.sin(k * Math.PI / 3))))) continue;
+        if (dear >= cost || Math.abs(up) > 1 + 0.7 * r || ((r || room) && [0, 1, 2, 3, 4, 5].some((k) => in_(px + (r ? 1 : room) * Math.cos(k * Math.PI / 3), pz + (r ? 1 : room) * Math.sin(k * Math.PI / 3))))) continue;
         for (let k = 0; k <= 12; k++) { // straight on, then a little more to each side in turn
           const off = Math.ceil(k / 2) * 0.14, a = heading + (k & 1 ? 1 : -1) * off, dx = Math.sin(a), dz = -Math.cos(a);
           if (dear + 4 * off >= cost) break;

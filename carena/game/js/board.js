@@ -75,6 +75,11 @@ export const DEFAULT_PARAMS = {
   spotSettle: 1.5,       // rad/s, slower: it may still turn this fast to settle on the nearest
   spotFreq: 7,           // rad/s, how briskly it settles there (critically damped, ~0.6 s)...
   spotAccel: 40,         // rad/s², ...and no harder than this
+  brakeSkids: 0,         // 1: however gently you brake, the edges let go and he skids: he slows down, it never takes him round
+  rightIsRight: 0,       // 1: the key is where you go, backwards too (the new lean does so anyway)
+  wholeTricks: 0,        // 1: only whole tricks instead, half turns and whole flips (WHOLE, below)
+  butters: 0,            // 1: on the snow, `butter` held and a tap to a side: half a turn on the end of the board that goes first (BUTTER, below)
+  grabs: 0,              // 1: in the air he takes hold of the board while `grab` is held, 2: of a ski (GRAB, GRABS, below): only to be seen, the jump is the same
   // landing, measured from the neutral pose (the rider meets the slope with the legs): how far over (flip,
   // cork) and how crossed (board against travel, forward or switch alike)
   // (a bad landing skids, the board crossed to the travel, and costs speed; whether it is a fall: `falls`)
@@ -87,6 +92,8 @@ export const DEFAULT_PARAMS = {
   // past fallTiltRareDeg). Trees and rocks are the game's business (it calls fall())
   falls: 'never',
   fallTiltRareDeg: 110,
+  sideFall: null,        // [m/s, s]: with 'real', landing across the way you go is a fall from this speed on and after a real jump, not a hop, however
+                         // you left the snow (the mountain); null: only by what the air added, as above
   // a fall (fall()): down in the snow, sliding on where you were going, no steering,
   // then back on your feet by yourself and riding on from there
   muFall: 0.8,           // a body sliding on snow
@@ -177,6 +184,7 @@ export const DEFAULT_PARAMS = {
   pace: 0,               // m/s; 0 = off
   paceCurve: 2,          // how late that begins: higher, later
   paceOver: 1.5,         // 1/s: how fast it brings you back to it from above (down a cliff), in the air too
+  grow: null,            // that pace grows on the way down (GROW_PARAMS); null: it stays the same
   pressDrag: 1,          // pressed into the snow (a dip, the foot of a wall, a hard turn) it drags more: 1 yes, 0 never more than on an even slope
   landKeep: 0,           // a landing keeps at least this share of the speed you came over the snow with, whatever you land against
 
@@ -204,6 +212,61 @@ export const ARCADE_PARAMS = {
   pace: 24,
   sketchyLoss: 0, badLoss: 0.04, landKeep: 0.92, realignRate: 9, deepRealignRate: 9, // landings
   ollieSpeed: 3.1, ollieLoadBonus: 3, spinMax: 10.75, spinAccel: 51, flipMax: 9.85, flipAccel: 43,
+  wholeTricks: 1, sideFall: [7, 0.6],
+};
+
+// The arcade ride's pace grows on the way down (the mountain; ?speed=0 without; tasks/plan-speed.md). Three parts on top of `pace`:
+//   built  from the mountain: a little for every metre you come down (new ground only: up a wall and back adds nothing)
+//   well   from riding well: crouched, or on the edge without skidding. There within seconds, gone a little slower; it waits in the air
+//   lost   what mistakes cost: skidding (the brake skids too) and a bad landing up to `skids`, a fall all that was built. It
+//          comes back on the way down, much sooner than it was built. Never slower than `pace` for it
+export const GROW_PARAMS = {
+  grow: {
+    built: 0.0095, most: 7.8,          // m/s per m of height; m/s
+    well: 3.3, comes: 2.5, goes: 6,    // m/s; s (most of it after twice that)
+    edge: [12, 26], slip: [15, 30],    // degrees: from a turn that counts to a whole one; from a clean one to a skid (ordinary turns slip 12 at most)
+    skid: 5, skids: 5.5, bad: 3.5,     // m/s a second; m/s at most; m/s
+    back: 0.07,                        // m/s per m of height
+  },
+};
+
+// Whole tricks (wholeTricks: 1, the mountain): spins of 180, 360, 540, flips all the way round, nothing in between.
+// The rider knows how long he'll be in the air and starts only what he can finish: he eases into it, turns at one
+// steady speed, no faster than the jump asks for, and is straight again just before the snow. A tap is one step, each
+// tap more another; held, he goes for as many as fit, and let go he finishes the one he's in.
+const WHOLE = {
+  spin: { step: Math.PI, fast: 10.75, few: 2, calm: 8.5, least: 3, late: { share: 0.55, last: 0.25, room: 0.2 } }, // rad, rad/s: up to `few` steps as fast as `fast`,
+  flip: { step: 2 * Math.PI, fast: 9.85, few: 1, calm: 9, least: 5, late: { share: 0.65, last: 0.3, room: 0.1 } }, // more only at `calm`; never slower than `least`
+  accel: [12, 60],       // rad/s², easing in and out: gently when there's time
+  early: 0.1,            // s before the snow he's straight, if he can
+  short: 0.1,            // rad that may still be missing when he touches it
+  look: 0.15,            // s, how often he looks again how long it'll be
+  // late: begun too late (falls: 'real'). On a jump with room for it and `room` s to spare he starts all the same, and the snow comes in the
+  // middle of it, `share` of a step round. A small hop hasn't that room: nothing starts, as ever. Pressed later than `last` s before the snow
+  // it's for the landing, not for a trick; and so is a touch lighter than `press`
+  press: 0.15,
+};
+
+// Grabs (grabs: 1 or 2): pressed in the air he goes for the board or the ski, and has it for as long as you hold on; a tap is a short one. He opens up by himself
+// just before the snow, whatever you press, and with no time to get there and back he doesn't try. Held since before the jump doesn't count.
+const GRAB = { least: 0.52, tap: 0.38, open: 0.24, look: 0.1, both: 0.15 }; // s: until the snow, or he doesn't try; a tap lasts; lets go so long before the snow; how often he looks how long that is; an arrow pressed so short before counts as pressed with it
+// ...and which: the arrow with it says (`way`, as pressed: 'side', 'up', 'down', null). That arrow then does nothing else, no spin, no flip and no braking, until it is let go; one already turning him goes on turning him.
+// (grabs: 1 on the snowboard, 2 on skis; plain: no arrow)
+const GRABS = [{}, { plain: 'indy', side: 'method', up: 'nose', down: 'tail' }, { plain: 'safety', side: 'japan', up: 'mute', down: 'tail' }], WAYS = ['side', 'up', 'down'];
+
+// Turns on the nose or the tail (butters: 1): riding, `butter` held and a side tapped. He leans onto the end that goes first and the board swings half a turn round
+// it, then he rides on the other way round; the side held, or tapped again, all the way round. The turn is only the board's: where he goes and how fast stays what
+// it would be riding straight on. `butter` has to go down while he rides (held since he was skating off it asks for nothing), and so has the side, after it or just before.
+const BUTTER = {
+  speed: 3,            // m/s: slower, it is skating (on skis that goes on up to pushMaxSpeed)
+  side: [0.35, 0.2],   // how far over counts as pressed; and as let go
+  both: 0.15,          // s: a side pressed so short before counts as pressed with it
+  fast: 5.6, up: 26, down: 16, // rad/s; rad/s²: into the turn, and out of it
+  flat: [14, 38],      // degrees of lean: the board turns freely; not at all yet (he comes up off the edge first)
+  on: 0.2, off: 0.3,   // s: up onto that end, and down again...
+  end: 1.1,            // ...from this many rad before the turn is over
+  tilt: 6,             // degrees, across his way: the side that goes first is held clear of the snow
+  slip: 10,            // degrees, across his way: how much of a skid it is to the snow and the ear
 };
 
 // ---------- tiny vector helpers (plain {x,y,z} objects) ----------
@@ -281,6 +344,9 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     bodyUp: v3(0, 1, 0), bodyNose: v3(0, 0, -1), // the body's axes in the world (for drawing)
     trick: null,             // in the air: { spin, flip (rad, signed), air (s) }
     lastTrick: null,         // the last one landed: the same, plus landing: 'clean' | 'sketchy' | 'bad' | 'fall'
+    ...(P.grow ? { pace: P.pace } : {}), // m/s, the pace it has grown to (only with grow)
+    ...(P.butters ? { butter: null } : {}), // a turn on the nose or tail: { end: the end he is on, 1 nose, -1 tail; way: 1 clockwise from above; turned, to: rad, signed; rate: rad/s; on: 0..1, how much he is on it } (only with butters)
+    ...(P.grabs ? { grab: null } : {}), // the grab he is going for or holding (GRABS); null: none (only with grabs)
     // legs (null without them: skis, ?legs=0): the figure's knees follow them
     legs: null,              // m, how far they are bent from straight
     legsRest: null,          // m, the bend they are pushing back to
@@ -295,8 +361,9 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   let leanV = 0;         // rad/s, the lean's own swing (the new lean)
   let bodyV = 0;         // m/s, the body's own speed away from the snow (+) or into it (-)
   let trend = v3(0, 1, 0); // the slope as the body has followed it so far (legsTrend)
-  let lead = 1;          // +1 riding nose first, -1 switch (the new lean)
+  let lead = 1;          // +1 riding nose first, -1 switch (the new lean; rightIsRight)
   let climbed = 0;       // m²/s², what the slope took from you on the way up and still owes you (P.pace)
+  let built = 0, well = 0, lost = 0, low = 0; // m/s: how the pace grows (GROW_PARAMS); m, the lowest you've been
   let brakeSide = 0;     // +1 / -1 while a brake is in progress, so it never flips mid-stop
   let jumpPrev = false;
   let pushTimer = 0;     // s until the next push while push is held; 0 = push on the next step
@@ -305,15 +372,23 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   let moveEdge = 0, moveFlip = 0;   // the way each was moving at the take-off (a key still easing in): -1, 0, 1
   let lastEdge = 0, lastFlip = 0;   // the step before's inputs
   let crossTakeoff = 0;  // rad, how crossed the board already was leaving the snow
+  let spinning = null, flipping = null, skew = 0; // whole tricks: how each is going
   let prevEs = 0, prevEf = 0; // the step before's spin / flip input in the air (to tell holding from letting go)
   let nowEs = 0, nowEf = 0;   // this step's
+  let grabWas = false, grabFor = 0, grabLeft = 0, grabLook = 0; // grabs: the button the step before; s since he went for it, until the snow, until he looks again
+  let grabPick = null, asked = false, wayWas = null, wayFor = 0, sideWas = 0; const spent = { edge: false, flip: false, brake: false }, begun = { edge: 0, flip: 0 }; // which one; the button is down since this jump's air; the arrow the step before, s it has been down; what that arrow must not do besides; s he has been turning
+  let swung = 0, swingV = 0, tilted = 0, onIt = 0; // a turn on the nose or tail: rad the board is round from the way he'd stand without it, rad/s, its tilt, 0..1 onto that end
+  const rides = Math.max(BUTTER.speed, P.pushMaxSpeed); // m/s: from here on `butter` is for turning on the nose
+  let butterWas = false, ready = false, side = 0, sideFor = 0, taken = false, mute = false, fading = false, next = 0; // `butter` the step before, pressed while riding; the side pressed (-1, 0, 1), s it has been; it has had its turn; it steers nothing; let go, till the key is back; the one that waits till this one is over
   let pendingPop = null; // { load, t }: let go just before a lip, the pop waits for it
   let poppedThisAir = false;
   let groundNormal = v3(0, 1, 0); // the snow's normal when the board last left it
   let rollTo = 0, rollTime = 0;   // this fall: how far over it ends (rad, unsigned), and how long that takes
 
+  function newTurn() { return { press: 0, hi: 0, lo: 0, way: 0, to: 0, asked: 0, acc: 0, speed: 0, left: 0, look: 0, wait: false, tooLate: false, late: false }; } // (whole tricks)
   function clearTrick() {
-    state.flip = 0; state.spinRate = 0; state.flipRate = 0; state.trick = null;
+    spinning = newTurn(); flipping = newTurn();
+    state.flip = 0; state.spinRate = 0; state.flipRate = 0; state.trick = null; if (P.grabs) state.grab = null;
   }
 
   // leaving the snow: tricks start from here, and anything already held is latched
@@ -341,6 +416,217 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     return clamp(rate + acc * dt, -lim, lim);
   }
 
+  // ---- grabs ----
+  // before anything moves: which grab the arrows say, and those arrows taken out of what he does (inp)
+  function picking(dt, inp) {
+    const way = inp.way, fresh = inp.grab && !grabWas && state.airborne && !state.fallen, start = fresh && airLeft() - dt > GRAB.least, hand = way === 'side' ? Math.sign(inp.edge) || sideWas : 0;
+    const anew = way !== null && (way !== wayWas || ((asked || fresh) && hand * sideWas < 0)); sideWas = hand; // (straight from one side to the other is pressed again too)
+    asked = inp.grab && state.airborne && (asked || fresh); // (with no time left for a grab it is still no spin he asked for: that would land him on his back)
+    wayFor = anew ? 0 : wayFor + dt; wayWas = way; begun.edge = spinning.way ? begun.edge + dt : 0; begun.flip = flipping.way ? begun.flip + dt : 0;
+    if (anew) { if (way === 'side') spent.edge = false; else spent.flip = spent.brake = false; } // (pressed again: it counts again)
+    if (start) grabPick = GRABS[P.grabs].plain;
+    if (way !== null && (fresh || ((asked || state.grab) && anew))) {
+      const side = way === 'side', T = side ? spinning : flipping;
+      if (!(T.way && wayFor > GRAB.both)) {
+        if (start || state.grab) grabPick = GRABS[P.grabs][way];
+        spent.brake = way === 'down' && inp.brake > 0; if (side) spent.edge = true; else spent.flip = true;
+        if (T.way && !anew && (side ? begun.edge : begun.flip) <= wayFor + dt) { if (side) spinning = { ...newTurn(), back: true }; else flipping = { ...newTurn(), back: true }; } // (begun by this arrow, just now: back to where it was; a turn from before goes on)
+      }
+    }
+    if (asked || state.grab) { spent.edge ||= !spinning.way; spent.flip ||= !flipping.way; } // (nor does a thumb a little off the middle)
+    if (!state.airborne) spent.edge = false;
+    const edge = unlatch(inp.edge, latchEdge), flip = unlatch(inp.flip, latchFlip);
+    if (spent.edge) { if (way !== 'side' && Math.abs(inp.edge - edge) < 0.02) spent.edge = false; else if (!moveEdge) inp.edge = edge; }
+    if (spent.flip) { if (way !== 'up' && way !== 'down' && Math.abs(inp.flip - flip) < 0.02) spent.flip = false; else if (!moveFlip) inp.flip = flip; }
+    if (spent.brake) { if (way !== 'down' && inp.brake < 0.02) spent.brake = false; else inp.brake = 0; }
+  }
+  // a turn barely begun when he goes for the board instead: back to where it was
+  function undo(T, angle, rate, dt) {
+    const k = 14, r = (rate - k * k * angle * dt) / (1 + 2 * k * dt);
+    if (Math.abs(angle) < 0.004 && Math.abs(r) < 0.06) { T.back = false; return -angle / dt; }
+    return r;
+  }
+  function grabbing(dt, on) {
+    const pressed = on && !grabWas; grabWas = on;
+    if (!P.grabs) return;
+    if (!state.airborne || state.fallen) { state.grab = null; return; }
+    if (state.grab) {
+      grabFor += dt; grabLeft -= dt; if ((grabLook -= dt) <= 0) { grabLook = GRAB.look; grabLeft = airLeft(); }
+      if (grabLeft < GRAB.open || (!on && grabFor >= GRAB.tap)) state.grab = null;
+      else if (grabPick !== state.grab) { if (grabLeft > GRAB.least) { state.grab = grabPick; grabFor = 0; } else grabPick = state.grab; }
+    } else if (pressed && (grabLeft = airLeft()) > GRAB.least) { state.grab = grabPick; grabFor = 0; grabLook = GRAB.look; }
+  }
+
+  // ---- turns on the nose or the tail ----
+  // before anything moves: is one asked for? What asks for it steers, brakes and spins nothing (inp)
+  function buttering(dt, inp) {
+    const x = inp.side, now = Math.abs(x) > BUTTER.side[Math.sign(x) === side ? 1 : 0] ? Math.sign(x) : 0;
+    if (now !== side) { fading = mute && !now; side = now; sideFor = 0; taken = false; } else sideFor += dt;
+    if (Math.abs(inp.edge) < 0.02) fading = false;
+    const riding = !state.airborne && !state.fallen && state.speed > rides;
+    ready = inp.butter && (ready || (riding && !butterWas)); butterWas = inp.butter;
+    const B = state.butter, turning = !!B && B.turned !== B.to;
+    if (ready && side && !taken && (sideFor <= BUTTER.both || turning) && (riding || turning)) {
+      if (turning && side === B.way && Math.abs(B.to) < 6 && Math.abs(B.to - B.turned) > stopping()) B.to += B.way * Math.PI; else next = side;
+      taken = true;
+    }
+    if (next && !B) {
+      if (riding && inp.brake <= 0.05) { state.butter = { end: lead, way: next, turned: 0, to: next * Math.PI, rate: 0, on: 0 }; swung = swingV = onIt = 0; brakeSide = 0; }
+      next = 0;
+    }
+    if (state.butter && state.butter.turned !== state.butter.to) {
+      const T = state.butter, held = ready && side === T.way && !next && inp.brake <= 0.05;
+      if (held && Math.abs(T.to) < 6 && Math.abs(T.to - T.turned) <= stopping() + 2 * BUTTER.fast * dt) T.to += T.way * Math.PI; // (still held as he would have to slow down: on round)
+      inp.edge = inp.brake = 0; mute = true;
+    } else if (mute = fading || (taken && (ready || state.airborne || next))) inp.edge = 0; // (let go, the key eases back: that steers nothing either)
+  }
+  const stopping = () => (swingV * swingV) / (2 * BUTTER.down); // rad it takes to come to a stop
+  function swingOn(dt) {
+    const B = state.butter, left = Math.abs(B.to - B.turned), flat = 1 - smoothstep(BUTTER.flat[0] * DEG, BUTTER.flat[1] * DEG, Math.abs(state.edgeAngle));
+    if (left > 0) {
+      const b = BUTTER.down * dt / 2;
+      swingV = Math.min(swingV + BUTTER.up * dt, BUTTER.fast * flat, Math.max(0.25, Math.sqrt(b * b + 2 * BUTTER.down * left) - b)); // (what he can still stop from)
+      const by = Math.min(left, swingV * dt);
+      state.heading = wrapAngle(state.heading + B.way * by); swung += B.way * by; B.turned = by === left ? B.to : B.turned + B.way * by;
+      if (B.turned === B.to) { // round: half a turn, and the other end goes first from now on
+        if (Math.round(Math.abs(B.to) / Math.PI) % 2) { lead = -lead; state.edgeAngle = -state.edgeAngle; leanV = -leanV; }
+        swung = swingV = 0;
+      }
+    }
+    B.rate = B.way * swingV;
+    onIt = clamp(onIt + (!state.airborne && Math.abs(B.to - B.turned) > BUTTER.end ? flat * dt / BUTTER.on : -dt / BUTTER.off), 0, 1);
+    B.on = smoothstep(0, 1, onIt);
+    if (B.turned === B.to && onIt === 0) state.butter = null;
+  }
+  // a step on the snow in the middle of one: he rides on as he would straight ahead, and only the board turns
+  function butterStep(dt, inp) {
+    state.heading -= swung; state.edgeAngle -= tilted;
+    if (P.lean) leanStep(dt, inp); else groundStep(dt, inp);
+    state.heading = wrapAngle(state.heading + swung);
+    swingOn(dt);
+    const across = Math.sin(swung); tilted = lead * BUTTER.tilt * DEG * across; state.edgeAngle += tilted;
+    state.slip = Math.max(state.slip, BUTTER.slip * DEG * across * across);
+  }
+  function noButter() { swung = swingV = tilted = onIt = 0; next = 0; ready = fading = mute = false; if (P.butters) state.butter = null; }
+
+  // ---- the pace ----
+  const paceNow = () => (P.grow ? P.pace + Math.max(0, built + well - lost) : P.pace);
+  function growing(dt) {
+    const G = P.grow, down = Math.max(0, low - state.position.y);
+    low = Math.min(low, state.position.y);
+    if (!state.fallen) {
+      built = Math.min(G.most, built + G.built * down);
+      lost = Math.max(0, lost - G.back * down);
+      if (!state.airborne && !swung) { // (nor while the board turns under him)
+        const skid = state.speed > 5 ? smoothstep(G.slip[0] * DEG, G.slip[1] * DEG, state.slip) : 0;
+        const good = (1 - skid) * Math.max(state.crouch, smoothstep(G.edge[0] * DEG, G.edge[1] * DEG, Math.abs(state.edgeAngle)));
+        well += (G.well * good - well) * (1 - Math.exp(-dt / (G.well * good > well ? G.comes : G.goes)));
+        cost(G.skid * skid * dt);
+      }
+    }
+    state.pace = paceNow();
+  }
+  function cost(by) { lost = Math.max(lost, Math.min(P.grow.skids, built + well, lost + by)); }
+
+  // ---- whole tricks ----
+  // s until the snow, flying on as he does now
+  function airLeft() {
+    const p = { ...state.position }, v = { ...state.velocity }, dt = P.maxSubstep, top = paceNow(); // (step by step as airStep does)
+    let over = p.y - terrain.heightAt(p.x, p.z);
+    for (let t = dt; t < 6; t += dt) {
+      v.y -= P.g * dt;
+      const vh = Math.hypot(v.x, v.z), k = (P.pace > 0 && vh > top ? 1 - P.paceOver * dt * (1 - top / vh) : 1), d = dragDivisor(len(v), dt);
+      v.x *= k / d; v.y /= d; v.z *= k / d;
+      p.x += v.x * dt; p.y += v.y * dt; p.z += v.z * dt;
+      const was = over; over = p.y - terrain.heightAt(p.x, p.z);
+      if (over <= 0) return t - dt * (was > 0 ? over / (over - was) : 1);
+    }
+    return 6;
+  }
+  // rad the board is off the line he travels, nose or tail first
+  function offLine() {
+    const v = state.velocity;
+    if (Math.hypot(v.x, v.z) < 0.5) return 0;
+    const a = wrapAngle(state.heading - headingOf(v.x, v.z));
+    return a - Math.PI * Math.round(a / Math.PI);
+  }
+  // the steady speed that takes him `a` rad further in `t` s from turning at w, speeding up and slowing down at acc,
+  // and stops him there; Infinity: not in that time
+  function steady(a, w, t, acc) {
+    const stop = (w * w) / (2 * acc);
+    if (a < stop - 1e-6 || t <= w / acc) return Infinity;
+    if (w > 0 && (a - stop) / w + w / acc <= t) return (a - stop) / (t - w / acc);
+    const b = acc * t + w, q = b * b - 4 * acc * a - 2 * w * w;
+    return q < 0 ? Infinity : (b - Math.sqrt(q)) / 2;
+  }
+  // how he'd get to `n` steps (counted his way round) from angle a at speed w in the time left; null: he can't.
+  // tight: only just in time will do
+  function planTurn(W, n, a, w, left, tight) {
+    const far = n * W.step - a, top = n <= W.few ? W.fast : W.calm;
+    for (const [d, t] of [[far, left - WHOLE.early], [far, left - 0.02], [far - WHOLE.short, left]].slice(0, tight ? 3 : 1)) {
+      if (t <= 0 || d <= 0) continue;
+      const [soft, hard] = WHOLE.accel;
+      for (const k of [4.8 * d / (t * t), 0.53 * w * w / d, hard]) { // (gently; one even slowing down to there; hard)
+        const acc = clamp(k, soft, hard), c = steady(d, w, t, acc);
+        if (c <= top) return { acc, speed: Math.max(c, W.least) };
+      }
+    }
+    return null;
+  }
+  // begun too late: still turning when the snow comes. If there's more air than he thought after all, he makes it whole
+  function lateTurn(T, W, a, w, dt) {
+    if ((T.look -= dt) <= 0) {
+      T.left = airLeft(); T.look = WHOLE.look;
+      const n = Math.ceil(T.to), plan = planTurn(W, n, a, w, T.left, true);
+      if (plan) { T.late = false; T.to = n; T.asked = n; T.acc = plan.acc; T.speed = plan.speed; return w; }
+    }
+    const far = Math.max(0, T.to * W.step - a), t = Math.max(dt, T.left), hard = WHOLE.accel[1], q = hard * hard * t * t - 2 * hard * far;
+    const to = Math.min(W.fast, q > 0 ? hard * t - Math.sqrt(q) : W.fast); // (so fast that he is just there as he touches it)
+    return clamp(to, w - hard * dt, w + hard * dt);
+  }
+  // one of the two (T: how it's going, W: its steps) for dt: x the input, angle and rate as they are -> the new rate
+  function wholeTurn(T, W, x, angle, rate, dt) {
+    // pressed: the input has come up from its lowest; let go: it has gone down again from its highest
+    const m = Math.abs(x), was = T.press;
+    if (T.press && (Math.sign(x) !== T.press || m < 0.75 * T.hi)) { T.lo = Math.sign(x) === T.press ? m : 0; T.press = 0; }
+    if (T.press) T.hi = Math.max(T.hi, m);
+    else if (m > (T.lo = Math.min(T.lo, m)) + 0.05) { T.press = Math.sign(x); T.hi = m; }
+    const down = T.press !== 0 && T.press !== was, up = was !== 0 && !T.press;
+    T.left -= dt; T.wait &&= T.press !== 0; // (no room when he pressed, and still held: the pop off a lip can come a moment later)
+    if (T.late) return T.way * lateTurn(T, W, T.way * angle, Math.max(0, T.way * rate), dt);
+    let anew = down || (up && T.way !== 0), left = 0;
+    if (anew || ((T.way || T.wait) && (T.look -= dt) <= 0)) {
+      left = airLeft(); T.look = T.wait ? 0.03 : WHOLE.look;
+      if (Math.abs(left - T.left) > 0.04) anew = true; // (the snow comes sooner or later than he thought)
+    }
+    if (anew) {
+      const go = T.way || T.press, a = go * angle, w = Math.max(0, go * rate), held = T.press === go;
+      // the first step he can still stop at
+      const next = T.way ? Math.min(T.to, Math.ceil((a + (w * w) / (2 * WHOLE.accel[1])) / W.step - 0.01)) : Math.floor(a / W.step + 0.5) + 1;
+      if (down) T.asked = held && T.way ? T.asked + 1 : next; // (pressed the other way he finishes the one he's in)
+      const want = Math.max(next, T.asked);
+      T.left = left; T.wait = false;
+      let n = held ? want + 6 : want, plan = null;
+      while (n >= next && !(plan = planTurn(W, n, a, w, left, n <= Math.max(want, W.few)))) n--;
+      if (plan) { T.way = go; T.to = n; T.acc = plan.acc; T.speed = plan.speed; T.asked = Math.min(T.asked, n); }
+      else if (T.way) { T.to = next; T.acc = WHOLE.accel[1]; T.speed = W.fast; } // (the snow came nearer: as far as he gets)
+      else {
+        T.wait = true; T.look = 0.03;
+        if (down) T.tooLate = P.falls === 'real' && left > W.late.last && !!planTurn(W, 1, 0, 0, state.trick.air + left - W.late.room, true);
+      }
+    }
+    if (T.tooLate && !T.way && T.press && T.hi > WHOLE.press) {
+      T.way = T.press; T.late = true; T.wait = T.tooLate = false; T.look = WHOLE.look;
+      T.to = Math.floor(T.way * angle / W.step + 0.5) + W.late.share;
+    }
+    if (!T.press || T.way) T.tooLate = false;
+    if (!T.way) return 0;
+    const far = T.to * W.step - T.way * angle, w = Math.max(0, T.way * rate), way = T.way;
+    if (far <= Math.max(0.004, w * dt)) { T.way = 0; return (way * far) / dt; } // there: exactly a whole step
+    const b = T.acc * dt / 2, to = Math.min(T.speed, Math.max(0.3, Math.sqrt(b * b + 2 * T.acc * far) - b)); // (what he can still stop from, step by step)
+    return way * clamp(to, w - Math.max(T.acc, (w * w) / Math.max(1e-6, 2 * far - w * dt)) * dt, w + T.acc * dt);
+  }
+
   function airTricks(dt, inp) {
     // an input still on its way at the take-off (a key pressed a moment before: keys ease in) is that same
     // press, not a new one in the air: it stays latched for as long as it keeps moving that way
@@ -355,8 +641,14 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     const holdS = Math.abs(es) > 0.02 && Math.abs(es) >= Math.abs(prevEs) - 1e-9;
     const holdF = Math.abs(ef) > 0.02 && Math.abs(ef) >= Math.abs(prevEf) - 1e-9;
     nowEs = es; nowEf = ef;
-    state.spinRate = holdS ? wind(state.spinRate, es, P.spinAccel, P.spinMax, dt) : spot(t.spin, state.spinRate, Math.PI, dt);
-    state.flipRate = holdF ? wind(state.flipRate, ef, P.flipAccel, P.flipMax, dt) : spot(state.flip, state.flipRate, 2 * Math.PI, dt);
+    if (P.wholeTricks) {
+      if (!spinning.way) skew = offLine() - t.spin; // (half turns of the line he travels: off the snow askew, he lands straight)
+      state.spinRate = spinning.back ? undo(spinning, t.spin, state.spinRate, dt) : wholeTurn(spinning, WHOLE.spin, es, t.spin + skew, state.spinRate, dt);
+      state.flipRate = flipping.back ? undo(flipping, state.flip, state.flipRate, dt) : wholeTurn(flipping, WHOLE.flip, ef, state.flip, state.flipRate, dt);
+    } else {
+      state.spinRate = holdS ? wind(state.spinRate, es, P.spinAccel, P.spinMax, dt) : spot(t.spin, state.spinRate, Math.PI, dt);
+      state.flipRate = holdF ? wind(state.flipRate, ef, P.flipAccel, P.flipMax, dt) : spot(state.flip, state.flipRate, 2 * Math.PI, dt);
+    }
     state.heading = wrapAngle(state.heading + state.spinRate * dt);
     state.flip += state.flipRate * dt;
     t.spin += state.spinRate * dt;
@@ -367,7 +659,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   // touching down after a trick: how far over and how crossed, against the neutral pose
   // the board's line against the travel on the surface, 0..90° (forward and switch alike)
   function crossedAngle(v, n) {
-    const { f } = boardAxes(state.heading, n);
+    const { f } = boardAxes(state.heading - swung, n); // (off a lip in the middle of a turn on the nose: it goes on turning, and isn't crossed for it)
     const vt = sub(v, scale(n, dot(v, n))), vtl = len(vt);
     return vtl > 0.5 ? Math.acos(clamp(Math.abs(dot(f, vt)) / vtl, 0, 1)) : 0;
   }
@@ -426,13 +718,14 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     pendingPop = null; poppedThisAir = false;
     lastEdge = lastFlip = 0; moveEdge = moveFlip = 0;
     state.normal = surfaceNormal(sx, sz);
-    clearTrick();
+    clearTrick(); noButter();
     state.lastTrick = null;
     state.fallen = false; state.fallTime = 0; state.fallRoll = 0;
     state.flipAxis = v3(1, 0, 0); state.lipPop = false;
     underBoard(sx, sz); // (it kept what was under the board where the last ride ended)
     state.bodyNose = boardAxes(state.heading, state.normal).f; state.bodyUp = { ...state.normal };
     brakeSide = 0; leanV = 0; lead = 1; climbed = 0;
+    built = well = lost = 0; low = state.position.y; if (P.grow) state.pace = P.pace;
     restLegs();
     jumpPrev = false;
     pushTimer = 0;
@@ -454,7 +747,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.airborne = s.airborne;
     state.speed = 0;
     state.slip = 0;
-    clearTrick();
+    clearTrick(); noButter();
     state.fallen = false; state.fallTime = 0; state.fallRoll = 0;
     state.bodyNose = boardAxes(state.heading, state.normal).f; state.bodyUp = { ...state.normal };
     brakeSide = 0; leanV = 0;
@@ -554,13 +847,14 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.plough = Math.max(0, state.plough - P.ploughRate * dt);
     state.surface.ground = state.surface.rock = state.surface.soft = state.surface.deep = 0;
     if (P.lean) swing(inp.edge * lead * leanFor(len(v)), len(v), dt);
-    else updateEdge(inp.edge * P.maxEdgeDeg * DEG, dt);
+    else updateEdge(inp.edge * (P.rightIsRight ? lead : 1) * P.maxEdgeDeg * DEG, dt);
     if (state.trick) airTricks(dt, inp);
     if (P.legs) legsInAir(dt);
+    if (state.butter) { tilted = 0; swingOn(dt); }
 
     v.y -= P.g * dt;
-    const vh = Math.hypot(v.x, v.z);
-    if (P.pace > 0 && vh > P.pace) { const k = 1 - P.paceOver * dt * (1 - P.pace / vh); v.x *= k; v.z *= k; }
+    const vh = Math.hypot(v.x, v.z), top = paceNow();
+    if (P.pace > 0 && vh > top) { const k = 1 - P.paceOver * dt * (1 - top / vh); v.x *= k; v.z *= k; }
     const d = dragDivisor(len(v), dt);
     v.x /= d; v.y /= d; v.z /= d;
     p.x += v.x * dt; p.y += v.y * dt; p.z += v.z * dt;
@@ -573,7 +867,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
       p.y = ground;
       const n = surfaceNormal(p.x, p.z);
       const vn = dot(v, n);
-      const over = P.landKeep * Math.hypot(v.x, v.z);
+      const along = Math.hypot(v.x, v.z), over = P.landKeep * along;
       if (vn < 0) { v.x -= vn * n.x; v.y -= vn * n.y; v.z -= vn * n.z; }
       const left = len(v);
       if (left > 0.3 && left < over) { const k = over / left; v.x *= k; v.y *= k; v.z *= k; }
@@ -586,8 +880,11 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
         const { how, tilt } = landing(v, n);
         const keep = how === 'bad' ? 1 - P.badLoss : how === 'sketchy' ? 1 - P.sketchyLoss : 1;
         v.x *= keep; v.y *= keep; v.z *= keep;
-        const down = P.falls === 'real' ? how === 'bad' : P.falls === 'rare' ? tilt > P.fallTiltRareDeg * DEG : false;
+        const crossed = crossedAngle(v, n), across = P.sideFall && crossed > P.landCrossBadDeg * DEG && along > P.sideFall[0] && state.trick.air > P.sideFall[1];
+        const late = (spinning.late && crossed > P.landCrossCleanDeg * DEG) || (flipping.late && tilt > P.landTiltCleanDeg * DEG); // (come round straight after all: luck)
+        const down = P.falls === 'real' ? (P.sideFall ? late || tilt > P.landTiltBadDeg * DEG || across : how === 'bad') : P.falls === 'rare' ? tilt > P.fallTiltRareDeg * DEG : false;
         state.lastTrick = { ...state.trick, landing: down ? 'fall' : how };
+        if (P.grow && how === 'bad') cost(P.grow.bad);
         clearTrick();
         if (down) fall();
       }
@@ -662,7 +959,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     const across = (P.brakeMinAngleDeg + (90 - P.brakeMinAngleDeg) * k) * DEG;
     const target = headingOf(refX, refZ) + brakeSide * across;
     const delta = wrapAngle(target - state.heading);
-    return Math.sign(delta) * Math.min(Math.abs(delta) / dt, P.brakePivotRate * brake);
+    return Math.sign(delta) * Math.min(Math.abs(delta) / dt, P.brakePivotRate * (P.brakeSkids ? Math.sqrt(brake) : brake));
   }
 
   // The new lean's step on the snow (board only: no snowplough). The lean asks for a sideways pull; the edge
@@ -722,14 +1019,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
       v = add(scale(v, c), scale(cross(n, v), s));
     }
 
-    let fall = sub(v3(0, -P.g, 0), scale(n, -P.g * n.y));           // gravity along the slope...
-    if (P.pace > 0 && speed > 0.1) {                                // ...the faster you go down it, the less it adds
-      const way = scale(v, 1 / len(v)), pullOn = dot(fall, way);
-      climbed = Math.max(0, climbed - pullOn * speed * dt);
-      if (pullOn > 0 && climbed === 0) fall = sub(fall, scale(way, pullOn * Math.min(1, Math.pow(speed / P.pace, P.paceCurve))));
-      if (speed > P.pace) fall = sub(fall, scale(way, P.paceOver * (speed - P.pace)));
-    }
-    v = add(v, scale(fall, dt));
+    v = add(v, scale(downhill(v, n, speed, dt), dt));
     v = scale(v, 1 / dragDivisor(len(v), dt));
 
     // snow friction: along the travel while the lean turns it (its small angle costs nothing more), split along
@@ -749,6 +1039,18 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     state.slip = (Math.abs(vf) + Math.abs(vr) > 0.1) ? Math.atan2(Math.abs(vr), Math.abs(vf)) : 0;
     if (P.legs) followOnLegs(add(scale(f, vf), scale(r, vr)), dt);
     else follow(add(scale(f, vf), scale(r, vr)), dt);
+  }
+
+  // gravity along the slope; with a pace of its own (P.pace), the faster you go down it, the less it adds
+  function downhill(v, n, speed, dt) {
+    let fall = sub(v3(0, -P.g, 0), scale(n, -P.g * n.y));
+    if (P.pace > 0 && speed > 0.1) {
+      const way = scale(v, 1 / len(v)), pullOn = dot(fall, way), top = paceNow();
+      climbed = Math.max(0, climbed - pullOn * speed * dt);
+      if (pullOn > 0 && climbed === 0) fall = sub(fall, scale(way, pullOn * Math.min(1, Math.pow(speed / top, P.paceCurve))));
+      if (speed > top) fall = sub(fall, scale(way, P.paceOver * (speed - top)));
+    }
+    return fall;
   }
 
   function groundStep(dt, inp) {
@@ -773,9 +1075,11 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     if (P.ploughSpeed > 0) state.plough += clamp(plough - state.plough, -P.ploughRate * dt, P.ploughRate * dt);
 
     // --- edge target (input, or the uphill edge when braking) ---
-    pickBrakeSide(brake, inp.edge, vr);
+    if (P.rightIsRight && speed > 1 && brake <= 0.05 && vf * lead < -0.2 * speed) lead = -lead; // past square: the other end leads now
+    const key = P.rightIsRight ? inp.edge * lead : inp.edge;
+    pickBrakeSide(brake, key, vr);
     // in the wedge you stand tall on both inside edges: little lean whatever the input (skis only)
-    const targetEdge = lerp(inp.edge * P.maxEdgeDeg * (1 - 0.7 * plough), brakeSide * P.brakeEdgeDeg, brake) * DEG;
+    const targetEdge = lerp(key * P.maxEdgeDeg * (1 - 0.7 * plough), brakeSide * P.brakeEdgeDeg, brake) * DEG;
     updateEdge(targetEdge, dt);
     const edgeAbs = Math.abs(state.edgeAngle);
 
@@ -850,7 +1154,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
 
     // --- gravity along the slope, then air drag ---
     // tangential gravity = g - (g·n)n, with g = (0, -g, 0)
-    v = add(v, scale(sub(v3(0, -P.g, 0), scale(n, -P.g * n.y)), dt));
+    v = add(v, scale(downhill(v, n, speed, dt), dt));
     const d = dragDivisor(len(v), dt);
     v = scale(v, 1 / d);
 
@@ -865,7 +1169,8 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     vf = coulomb(vf, muAlong * gN * dt);
     const slip1 = Math.atan2(Math.abs(vr), Math.abs(vf));
     const muSlide = lerp(muFlat, P.muSkid, engage);
-    const muLat = lerp(muPeak, muSlide, smoothstep(slipHold, 3 * slipHold, slip1));
+    const letGo = P.brakeSkids && brakeSide !== 0 ? smoothstep(0.05, 0.25, brake) : 0;
+    const muLat = lerp(muPeak, muSlide, Math.max(letGo, smoothstep(slipHold, 3 * slipHold, slip1)));
     vr = coulomb(vr, muLat * gN * dt);
     v = add(scale(f, vf), scale(r, vr));
     state.slip = (Math.abs(vf) + Math.abs(vr) > 0.1) ? Math.atan2(Math.abs(vr), Math.abs(vf)) : 0;
@@ -919,7 +1224,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   // so it gets you across a flat or up a gentle rise but adds nothing once you're riding.
   // Direction: the nose, or the tail when already rolling switch.
   function push(dt, inp) {
-    state.pushing = inp.push > 0.5 && !state.airborne && inp.brake <= 0.05;
+    state.pushing = inp.push > 0.5 && !state.airborne && inp.brake <= 0.05 && !(P.butters && state.speed > rides); // (faster, that key is for turning on the nose)
     if (!state.pushing) { pushTimer = 0; return; }
     pushTimer -= dt;
     if (pushTimer > 0) return;
@@ -938,6 +1243,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     const was = state.airborne;
     if (state.airborne) airStep(dt, inp);
     else if (state.fallen) fallStep(dt);
+    else if (state.butter) butterStep(dt, inp);
     else if (P.lean) leanStep(dt, inp);
     else groundStep(dt, inp);
     if (!was && state.airborne && !state.fallen) startAir(inp); // (down and off a drop: no tricks)
@@ -984,8 +1290,14 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
       jump: !!input.jump,
       push: clamp(isNum(input.push) ? input.push : 0, 0, 1),
       flip: clamp(isNum(input.flip) ? input.flip : 0, -1, 1), // in the air: + forward flip, - back flip
+      grab: !!input.grab,
+      butter: !!input.butter,
+      side: clamp(isNum(input.side) ? input.side : isNum(input.edge) ? input.edge : 0, -1, 1), // left or right as pressed, not eased in: for turns on the nose
+      way: WAYS.includes(input.way) ? input.way : null, // the arrow as pressed: which grab (GRABS)
     };
-    if (state.fallen) inp = { edge: 0, brake: 0, crouch: 0, jump: false, push: 0, flip: 0 }; // down: nothing you press counts
+    if (state.fallen) inp = { edge: 0, brake: 0, crouch: 0, jump: false, push: 0, flip: 0, grab: false, butter: false, side: 0, way: null }; // down: nothing you press counts
+    if (P.butters) buttering(dt, inp);
+    if (P.grabs) picking(dt, inp);
 
     // Ollie: holding jump loads it (the rider sinks), letting go pops along the surface normal. A tap pops
     // at once with almost no load; a crouch counts as loaded (the two don't add up). Let go in the air: nothing.
@@ -1016,9 +1328,11 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     }
     if (state.airborne) state.airTime += dt; else { state.airTime = 0; poppedThisAir = false; }
     lastEdge = inp.edge; lastFlip = inp.flip;
+    grabbing(dt, inp.grab);
 
     const v = state.velocity;
     state.speed = len(v);
+    if (P.grow) growing(dt);
 
     if (state.fallen) {
       state.fallTime += dt;
@@ -1055,6 +1369,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   function fall() {
     if (state.fallen) return;
     state.fallen = true; state.fallTime = 0; state.falls++;
+    well = 0; lost = built; // (the pace starts over from here, but comes back sooner)
     // over the edge that leads: the side the board is already sliding towards if it is across the slide at all,
     // else the edge it is on (on neither: the heel edge, onto the back)
     const v = state.velocity, vh = Math.hypot(v.x, v.z);
@@ -1064,7 +1379,7 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     rollTo = Math.PI / 2 + 2 * Math.PI * rolls;
     rollTime = P.fallTipTime + P.fallRollTime * rolls;
     state.fallRoll = 0;
-    clearTrick(); dropJump();
+    clearTrick(); dropJump(); noButter();
     brakeSide = 0; pushTimer = 0; state.pushing = false; state.crouch = 0;
   }
 
@@ -1086,6 +1401,20 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
     fall();
   }
 
+  // down, and thrown about by something else (fall-body.js): put where that says it is, nothing here moves it. Then up again
+  function carry(dt, { x, y, z, vx, vy, vz, heading }) {
+    const p = state.position, v = state.velocity, ground = terrain.heightAt(x, z);
+    updateEdge(0, dt); leanV = 0;
+    if (P.legs) restLegs();
+    p.x = x; p.y = Math.max(y, ground); p.z = z; v.x = vx; v.y = vy; v.z = vz;
+    state.normal = surfaceNormal(x, z); state.heading = wrapAngle(heading); state.speed = len(v); state.slip = 0;
+    state.airborne = p.y - ground > 0.3; state.fallTime += dt;
+    state.bodyNose = boardAxes(state.heading, state.normal).f; state.bodyUp = { ...state.normal };
+    underBoard(x, z); low = Math.min(low, p.y);
+    lastGood = snapshot();
+  }
+  function stand(heading) { state.fallen = state.airborne = false; state.heading = wrapAngle(heading); state.position.y = terrain.heightAt(state.position.x, state.position.z); }
+
   // blocked by something solid, touched too softly for a knock-down (or by a body sliding into it): it cannot go
   // in. Put on `spot` { x, z } just outside it; the speed into it (against the unit direction `out` { x, z }) is
   // taken away and part of it (blockSlide) turned along it, the way it was already going round (to the right
@@ -1104,5 +1433,5 @@ export function createBoard({ terrain, start, params, surfaceAt = null } = {}) {
   }
 
   reset(start);
-  return { step, state, reset, dropJump, fall, knockDown, block, params: P };
+  return { step, state, reset, dropJump, fall, knockDown, carry, stand, block, params: P };
 }

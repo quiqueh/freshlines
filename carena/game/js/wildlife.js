@@ -126,12 +126,13 @@ export function createWildlife({ places, route, ground, rock = () => null, tree 
         const line = spot(to.d, 0), out = clamp((p.x - line.x) * -at.dz + (p.z - line.z) * at.dx, -170, 170), off = Math.sign(out) * Math.max(0, Math.abs(out) - 50) + place.w, there = spot(place.d, off), k = Math.hypot(there.x - home.x, there.z - home.z);
         if (k > 1) { const m = Math.min(k, 2.2 * dt) / k; home.x += (there.x - home.x) * m; home.z += (there.z - home.z) * m; }
       }
-      const soon = R.fast > 5 && R.d < to.d ? (far - 100) / Math.max(went.v, 6) : Infinity; // s until you're near enough for them to set off
+      const reach = clamp(5 * went.v, 104, 160); // m: the faster you come, the sooner they must set off
+      const soon = R.fast > 5 && R.d < to.d ? (far - reach + 4) / Math.max(went.v, 6) : Infinity; // s until you're near enough for them to set off
       for (const b of birds) {
         b.since += dt; o.tuck = 0; o.look = null;
         const near = Math.hypot(p.x - b.p.x, p.y - b.p.y, p.z - b.p.z), l = Math.hypot(b.v.x, b.v.z) || 1, on = (b.v.x * went.x + b.v.z * went.z) / l;
         // with you coming up behind, it leaves its circle and glides on ahead of you for a while
-        if (b.state === 'home' && R.fast > 8 && near < 104 && near > 36 + 24 * (1 - on) && (b.p.x - p.x) * main.x + (b.p.z - p.z) * main.z > 24) { b.state = 'ahead'; b.since = 0; b.high = b.p.y - p.y; b.side = Math.sign((b.p.x - p.x) * -went.z + (b.p.z - p.z) * went.x) || 1; b.stays = 3.4 + 1.1 * rnd(); b.with = 0; /* s you have it before you */ }
+        if (b.state === 'home' && R.fast > 8 && near < reach && near > 36 + 24 * (1 - on) && (b.p.x - p.x) * main.x + (b.p.z - p.z) * main.z > 24) { b.state = 'ahead'; b.since = 0; b.high = b.p.y - p.y; b.side = Math.sign((b.p.x - p.x) * -went.z + (b.p.z - p.z) * went.x) || 1; b.stays = 3.4 + 1.1 * rnd(); b.with = 0; /* s you have it before you */ }
         if ((b.state === 'home' && (near < 26 || (R.d > to.d + 25 && far > 30))) || (b.state === 'ahead' && ((b.with += near < 62 && ahead(b.p, R) ? dt : 0) > (sights > enough ? 2.2 : b.stays) || b.since > 21 || R.fast < 6 || near < 13))) { b.state = 'away'; b.since = 0; const s = b.side || (rnd() < 0.5 ? 1 : -1); b.go = { x: went.x * 0.45 - went.z * s, z: went.z * 0.45 + went.x * s }; }
         if (b.state === 'home') { // round the middle, wherever that drifts
           const dx = b.p.x - home.x, dz = b.p.z - home.z, l = Math.hypot(dx, dz) || 1, r = b.r + 2.5 * Math.sin(time * 0.17 + b.wave), pull = clamp((r - l) * 0.35, -5, 5), turn = b.speed * b.speed / l / 1.1;
@@ -145,7 +146,7 @@ export function createWildlife({ places, route, ground, rock = () => null, tree 
           let wx = mix(view.x, main.x, off), wz = mix(view.z, main.z, off); const wl = Math.hypot(wx, wz) || 1; wx /= wl; wz /= wl; // far off: where you're going all in all; near: where you look
           const front = dx * wx + dz * wz, beside = dz * wx - dx * wz;
           const f = 21 + 8 * (b === birds[0] ? 0 : 1), s = b.side * (0.5 + 4.5 * Math.cos(b.since * 1.15)), close = 1 - ease(30, 75, front);
-          const on = clamp(went.v * (went.x * wx + went.z * wz) + (f - front) * 0.4, 10, 26), e = s - beside, over = clamp(went.v * (went.z * wx - went.x * wz) + Math.sign(e) * Math.min(0.55 * Math.abs(e), Math.sqrt(5 * Math.abs(e)), 11) + view.turn * front * (1 - off), -16, 16);
+          const on = clamp(went.v * (went.x * wx + went.z * wz) + (f - front) * 0.4, 10, Math.max(26, went.v + 5)), e = s - beside, over = clamp(went.v * (went.z * wx - went.x * wz) + Math.sign(e) * Math.min(0.55 * Math.abs(e), Math.sqrt(5 * Math.abs(e)), 11) + view.turn * front * (1 - off), -16, 16);
           want.x = mix(b.v.x, wx * on - wz * over, k); want.z = mix(b.v.z, wz * on + wx * over, k);
           want.y = went.y * went.v * 0.8 * close + clamp((inSight(b.p.x, b.p.z, 0.2 + 0.1 * Math.sin(b.since * 0.8), R) - b.p.y) * 0.8, -6, 6);
         } else { const k = ease(0, 1.5, b.since); want.x = b.go.x * 15; want.z = b.go.z * 15; want.y = mix(2, -0.8, k); }

@@ -12,10 +12,14 @@
 //   layout() -> { reach, stickHome: {x, y}, buttons: [{ id, x, y, r }] }   for drawing
 //   down(id, x, y), move(id, x, y), up(id)   pointer events (id: pointerId)
 //   poll(dt) -> { edge -1..1 (+ toeside = right), brake 0..1, crouch 0..1, jump bool, push 0|1,
-//                 flip -1..1 (+ = thumb up) }
+//                 flip -1..1 (+ = thumb up), grab bool (the crouch button, as pressed),
+//                 way 'side' | 'up' | 'down' | null (the thumb held far over: which grab),
+//                 butter bool (the crouch button with the thumb up: a turn on the nose), side -1..1 (edge again) }
 //   view() -> { stick: null | { ax, ay, x, y }, pressed: Set of button ids }   for drawing
 //   reset()                           let go of everything (pause, lost focus)
 // }
+
+import { wayOf } from './input.js';
 
 const DEADZONE = 0.08;        // of reach: a resting thumb doesn't edge
 const FLIP_DEADZONE = 0.3;   // of reach, up or down: a carving thumb drifting a little doesn't flip you
@@ -75,13 +79,14 @@ export function createTouchPad() {
   const reset = () => { touches.clear(); eased.brake = 0; eased.crouch = 0; };
 
   function poll(dt) {
-    let edge = 0, push = 0, jump = false, brake = 0, crouch = 0, flip = 0;
+    let edge = 0, push = 0, jump = false, brake = 0, crouch = 0, flip = 0, way = null;
     for (const t of touches.values()) {
       if (t.kind === 'stick') {
         const sx = clamp((t.x - t.ax) / reach, -1, 1);
         const a = Math.abs(sx);
         if (a > DEADZONE) edge = Math.sign(sx) * (a - DEADZONE) / (1 - DEADZONE);
         if ((t.ay - t.y) / reach > PUSH_AT) push = 1;
+        way = wayOf((t.x - t.ax) / reach, (t.ay - t.y) / reach);
         const sy = clamp((t.ay - t.y) / reach, -1, 1), b = Math.abs(sy);
         if (b > FLIP_DEADZONE) flip = Math.sign(sy) * (b - FLIP_DEADZONE) / (1 - FLIP_DEADZONE);
       } else if (t.kind === 'jump') jump = true;
@@ -90,7 +95,8 @@ export function createTouchPad() {
     }
     eased.brake = approach(eased.brake, brake, BRAKE_RAMP, dt);
     eased.crouch = approach(eased.crouch, crouch, CROUCH_RAMP, dt);
-    return { edge, brake: eased.brake, crouch: eased.crouch, jump, push, flip };
+    return { edge, brake: eased.brake, crouch: eased.crouch, jump, push, flip, grab: crouch === 1, way,
+      butter: crouch === 1 && push === 1, side: edge };
   }
 
   function view() {

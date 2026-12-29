@@ -1,5 +1,5 @@
 // The snow the board throws up, from moment to moment: how much of it, from where, which way, and for how long it
-// flies. Pure JS, no imports: runs in Node tests. Resort-agnostic. powder.js draws it.
+// flies. Pure JS (imports only nose-turn.js, also pure): runs in Node tests. Resort-agnostic. powder.js draws it.
 //
 // Two kinds:
 //   GRAIN   fine loose snow: thrown up, falls, gone when it lands
@@ -21,6 +21,8 @@
 //     the end; thick: how much it covers as it leaves, 0..1 (less as it grows); the snow under it: gy m high at x, z, rising sx, sz per m
 //     (the same object each time: copy what you keep)
 // flyAt(bit, t, wind, air) -> { x, y, z }   where it is t s after it left (powder.js does the same sum on the graphics chip)
+
+import { touching } from './nose-turn.js';
 
 export const GRAIN = 0, PUFF = 1;
 // drag (1/s) and gravity (m/s2) of each: a grain falls at up to 4 m/s, dust settles at 0.16; wind: the share of it it takes on
@@ -77,8 +79,8 @@ export function createPowderLogic({ softAt = null, seed = 7, wind = { x: 0, z: 0
   function workPlume(s) {
     const vh = Math.hypot(s.velocity.x, s.velocity.z), soft = softAt ? softAt(s.position.x, s.position.z) : 0.5;
     const edge = Math.abs(s.edgeAngle || 0), lay = powder ? Math.min(1.6, powder(s.position.x, s.position.z) / 0.05) : 0, hard = smooth((10 - 4 * lay) * DEG, 46 * DEG, edge) * smooth(3, 16, vh), skid = smooth(14 * DEG, 40 * DEG, s.slip || 0);
-    const all = smooth(0.02, 0.9, soft);
-    return { sheet: (1 - skid) * hard, fan: skid * smooth(1.5, 12, vh), bow: 0, burst: s.fallen ? 0.45 * smooth(1, 6, vh) : 0, splash: left > 0 ? splash : 0, wake: (0.1 + 0.14 * lay) * smooth(7 - 3 * lay, 20, vh),
+    const all = smooth(0.02, 0.9, soft), press = touching(s); // (on the nose or tail, swinging round: a little fan, from there)
+    return { sheet: (1 - skid) * hard, fan: Math.max(skid, press ? 0.4 * press.on * press.round : 0) * smooth(1.5, 12, vh), bow: 0, burst: s.fallen ? 0.45 * smooth(1, 6, vh) : 0, splash: left > 0 ? splash : 0, wake: (0.1 + 0.14 * lay) * smooth(7 - 3 * lay, 20, vh),
       loose: 0.12 + 0.88 * all, cloud: 0.08 + 0.92 * all, power: 0.5 + 0.5 * smooth(5, 21, vh), hard };
   }
   // thrown in fingers, not in one even sheet: how hard (0.55..1.3) and how steeply (rad more or less), from one moment to the next
@@ -99,8 +101,8 @@ export function createPowderLogic({ softAt = null, seed = 7, wind = { x: 0, z: 0
       const lift = low ? 0.08 + 0.2 * r01() : 0.3 + 0.7 * r01(), hard = (low ? 1.2 + 3.5 * r : 3.4 + 5 * r) * (0.4 + 0.6 * W.splash); out = hard * Math.cos(lift); up = hard * Math.sin(lift);
     } else if (mode === 'burst') { along = (r01() - 0.5) * 1.8; ox = tx; oz = tz; out = 0.8 + 3 * r; up = 1 + 4 * r01() * r01(); aside += (r01() - 0.5) * 0.9; side = 0; carry = 0.5; }
     else { along = -0.55 - 0.25 * r01(); const k = r01() < 0.5 ? -1 : 1; ox = rx * k; oz = rz * k; out = 0.3 + 1.2 * r; up = 0.3 + 1.3 * r01(); carry = 0.45; } // the wake off the tail
-    along *= end;
-    const x = s.position.x + nx * along + ox * side - v.x * ago, z = s.position.z + nz * along + oz * side - v.z * ago;
+    along *= end; const press = touching(s); if (press) along = lerp(along, along * 0.25, press.on);
+    const x = s.position.x + nx * along + ox * side - v.x * ago + (press?.x ?? 0), z = s.position.z + nz * along + oz * side - v.z * ago + (press?.z ?? 0);
     const sx = -g.nx / Math.max(0.2, g.ny), sz = -g.nz / Math.max(0.2, g.ny);
     bit.kind = kind; bit.ago = ago; bit.seed = r01();
     bit.vx = v.x * carry + (ox - oz * aside) * out; bit.vz = v.z * carry + (oz + ox * aside) * out; bit.vy = up + sx * bit.vx + sz * bit.vz;

@@ -6,12 +6,14 @@ import { createPoser } from './rider-pose.js';
 import { loadSkinnedRider } from './rider-skinned.js';
 import { loadFigure } from './figure.js';
 import { createRide } from './figure-ride.js';
-import { CENTRED } from './figure-poses.js';
+import { CENTRED, FEET } from './figure-poses.js';
+import { createFallBody, mixGoals } from './fall-body.js';
 import { createStabilizer, keepClear } from './view-stabilizer.js';
 import { createTrickView } from './trick-view.js';
 import { createChaseHand, HAND, LATE } from './chase-hand.js';
 import { FEATURES } from './features.js';
 import { boardDown } from './dig-place.js';
+import { PRESS, raised } from './nose-turn.js';
 
 // The rigged rider mesh; if it's missing or fails to load, the code figure stays.
 const RIDER_GLB = new URL('../assets/rider.glb', import.meta.url).href;
@@ -34,12 +36,12 @@ export function createRider(look, { onProgress, fresh = FEATURES.newRider, gravi
   }).catch((err) => { onProgress?.(1); console.warn('rider: using the code figure:', err.message); });
 
   const riderUp = new THREE.Vector3(0, 1, 0);
-  const basis = new THREE.Matrix4(), roll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1);
+  const basis = new THREE.Matrix4(), roll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1), xAxis = new THREE.Vector3(1, 0, 0);
   const n = new THREE.Vector3(), nose = new THREE.Vector3(), right = new THREE.Vector3(), back = new THREE.Vector3();
   // a flip turns the whole body about its middle (PIVOT m above the board), not about the feet
   const PIVOT = 0.75;
   const flipQ = new THREE.Quaternion(), flipInv = new THREE.Quaternion(), flipAxis = new THREE.Vector3();
-  const pivot = new THREE.Vector3(), off = new THREE.Vector3();
+  const pivot = new THREE.Vector3(), off = new THREE.Vector3(), up0 = new THREE.Vector3(0, PIVOT, 0);
 
   // knee-deep snow: the board rides under the surface, deeper when slow, planing up a little at speed;
   // out of it in the air (eased, so a landing sinks in)
@@ -51,10 +53,29 @@ export function createRider(look, { onProgress, fresh = FEATURES.newRider, gravi
   const EYES_DROP = 0.85; // m
   let sink = 0;
   const SINK = 0.4; // m at walking pace
+  // a fall with weight (fall-body.js): while his body is thrown about, that says where the board is and how he lies; up again, out of its last moment into the ride's own
+  let thrown = null, left = null;
+  const BACK = 0.34, RAISED = 0.03; // s; m: the figure stands so much over the group's middle (rider-model.js)
+  /** gives him a body that falls. world: { ground(x, z), normal(x, z), rocks(x, z), seed } as fall-body.js. -> { body, from } for crag-ride.js, or null before he is there */
+  function weigh(world) {
+    if (!skinned?.joints || !fresh) return null;
+    const set = ground ? CENTRED : 0, body = createFallBody({ joints: skinned.joints, feet: FEET.board.map((b) => ({ ...b, p: [b.p[0] + set, b.p[1], b.p[2]] })), gravity, ...world }), at = new THREE.Vector3();
+    thrown = body;
+    return { body, from: () => ({ p: at.set(0, RAISED, 0).applyQuaternion(group.quaternion).add(group.position).toArray(), q: group.quaternion.toArray() }) };
+  }
+  function lie(s, dt) {
+    const F = thrown.frame, goal = thrown.goal();
+    group.quaternion.fromArray(F.q); group.position.set(0, -RAISED, 0).applyQuaternion(group.quaternion).add(off.fromArray(F.p));
+    left = { t: 0, goal, q: group.quaternion.clone(), p: group.position.clone() };
+    sink = 0; riderUp.set(s.normal.x, s.normal.y, s.normal.z); fall.angle = 0; fall.down = 1; group.visible = true;
+    model.setNoseUp(0); model.apply(poser.update(s, dt)); ride.update(s, dt); skinned.apply(goal, dt);
+  }
+  const deck = model.object3d.getObjectByName('board'), bend = (on, end) => { const by = deck?.morphTargetInfluences; if (by?.length) { by[0] = end > 0 ? on : 0; by[1] = end < 0 ? on : 0; } }; // (carena-gear.js: the end he is on, bent back)
   const LIE = 0.13; // m: lying flat after a fall, the figure's middle over the snow (half the board's width)
   function place(s, dt, snap = false) {
     // put there (a restart, another run): nothing left of the air or the turn before, and already at rest
-    if (snap) { tricks.reset(); poser.settle(s); }
+    if (snap) { tricks.reset(); poser.settle(s); left = null; }
+    if (thrown?.on && !snap) { tricks.update(s, dt); lie(s, dt); return; }
     const view = tricks.update(s, snap ? 0 : dt);
     const deep = s.surface?.deep || 0;
     const lay = powder ? boardDown(s.surface?.soft ?? 1, powder(s.position.x, s.position.z)) * (1 - 0.55 * Math.abs(Math.sin(s.edgeAngle || 0))) : 0; // (on its edge the board is down in it already)
@@ -81,7 +102,7 @@ export function createRider(look, { onProgress, fresh = FEATURES.newRider, gravi
     const over = s.fallen ? (s.fallRoll ?? pose.downSide * Math.PI / 2) : pose.downSide * (Math.PI / 2) * pose.down;
     fall.angle = over; fall.down = pose.down; fall.axis.copy(back);
     // (through the eyes the tumbling body would go through the camera: not drawn while it is down)
-    group.visible = !(firstPerson && pose.down > 0.25);
+    group.visible = !(firstPerson && pose.down > 0.25 && !thrown);
     if (over !== 0) {
       const c = Math.cos(over), end = c >= 0 ? PIVOT : PIVOT + HEAD_OVER; // (on its head: the helmet on the snow, not in it)
       bodyUp.set(0, 1, 0).applyQuaternion(group.quaternion);
@@ -103,9 +124,27 @@ export function createRider(look, { onProgress, fresh = FEATURES.newRider, gravi
     group.position.copy(pivot).add(off.copy(riderUp).multiplyScalar(-PIVOT).applyQuaternion(flipQ));
     // sunk in deep snow, the board planes nose-up: pitched about its middle so the nose (0.78 m ahead,
     // 5 cm of rise, the model 3 cm up) stays ~6 cm over the snow; the tail goes deeper (boots are buried). Some cm of powder: half of that
-    model.setNoseUp(Math.asin(THREE.MathUtils.clamp((sink - 0.03 - 0.05 + (deep > 0 ? 0.06 : 0.03)) / 0.78, 0, 0.56)));
+    model.setNoseUp(Math.asin(THREE.MathUtils.clamp((sink - 0.03 - 0.05 + (deep > 0 ? 0.06 : 0.03)) / 0.78, 0, 0.56)) * (1 - (s.butter?.on || 0)));
     model.apply(pose);
-    if (fresh) { const goal = ride.update(s, snap ? 0 : dt, powder ? sink * s.normal.y : 0); skinned?.apply(goal, snap ? 0 : dt); }
+    if (fresh) {
+      let goal = ride.update(s, snap ? 0 : dt, powder ? sink * s.normal.y : 0);
+      if (ride.now.raise > 0) group.position.addScaledVector(riderUp, ride.now.raise); // a grab: the board comes up to him, first the end that goes first, and less on its edge, about his middle
+      const { on, onEnd, pitch } = ride.now; bend(on, onEnd);
+      if (on > 0) { // on the nose or the tail: the board tips over that end, and swings round under him
+        group.position.addScaledVector(riderUp, raised(pitch)).addScaledVector(nose, -onEnd * PRESS.over * on); group.quaternion.multiply(tipQ.setFromAxisAngle(xAxis, pitch));
+      }
+      if (ride.now.rear) {
+        const w = ride.now, middle = (p) => off.set(p[0], p[1] - PIVOT, p[2]).multiplyScalar(w.fold).add(up0).applyQuaternion(group.quaternion);
+        group.position.add(middle(w.flies)); group.quaternion.multiply(tipQ.setFromAxisAngle(zAxis, s.edgeAngle * w.flat)).multiply(tipQ.setFromAxisAngle(xAxis, w.rear)); if (w.behind) group.quaternion.multiply(tipQ.setFromAxisAngle(zAxis, w.behind)); group.position.sub(middle(w.middle));
+      }
+      if (left) { // just up: the board from where it was to where it rides, he with it
+        left.t += dt; const u = Math.min(1, left.t / BACK), k = u * u * (3 - 2 * u);
+        if (left.at) left.p.add(off.set(s.position.x, s.position.y, s.position.z).sub(left.at)); left.at = (left.at || new THREE.Vector3()).set(s.position.x, s.position.y, s.position.z);
+        group.position.lerpVectors(left.p, group.position, k); group.quaternion.slerp(left.q, 1 - k);
+        goal = mixGoals(left.goal, goal, k); if (u >= 1) left = null;
+      }
+      skinned?.apply(goal, snap ? 0 : dt);
+    }
     else skinned?.apply(pose);
   }
 
@@ -143,7 +182,9 @@ export function createRider(look, { onProgress, fresh = FEATURES.newRider, gravi
     return p;
   }
 
-  return { object3d: group, place, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view, ready, get figure() { return fresh ? skinned : null; }, ride, fresh };
+  // Carena's eyes (eyes.js): where the head's joint is, without the flip
+  function headAt(out) { group.updateMatrixWorld(true); return out.setFromMatrixPosition(skinned.head.matrixWorld).sub(pivot).applyQuaternion(flipInv).add(pivot); }
+  return { object3d: group, place, weigh, headAt, get thrown() { return !!thrown?.on; }, eyePosition, flipView, clearOfBody, setFirstPerson, view: tricks.view, ready, get figure() { return fresh ? skinned : null; }, ride, fresh };
 }
 
 // First-person camera: at the rider's eyes, looking down the line (the same nose/travel blend as the
